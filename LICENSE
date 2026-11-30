@@ -7,29 +7,29 @@ License text copyright (c) 2024 MariaDB plc, All Rights Reserved.
 
 Parameters
 
-Licensor:             DairyForge LLC
+Licensor:             DairyForge LLC / Helmian Labs
 
-Licensed Work:        Helmian 0.1.0
+Licensed Work:        Helmian Guard
                       The Licensed Work is (c) 2026 DairyForge LLC
 
-Additional Use Grant: None.
+Additional Use Grant: You may use the Licensed Work for personal use, development,
+                      testing, evaluation, and internal self-hosted production
+                      use at no charge.
 
-                      The Terms below already grant you the right to copy,
-                      modify, create derivative works, redistribute, and make
-                      NON-PRODUCTION use of the Licensed Work. You may download
-                      it and evaluate it locally at no charge.
+                      You may not provide the Licensed Work, or any derivative
+                      work or modification thereof, to third parties as a
+                      commercial hosted service, cloud service, managed service,
+                      or paid application programming interface (API) without
+                      a separate commercial enterprise license from the Licensor.
 
-                      Production use and resale are not granted. To run the
-                      Licensed Work in production, to offer it to others as a
-                      service, or to resell or sublicense it, you must obtain a
-                      separate paid commercial license from DairyForge LLC.
-
-Change Date:          2030-07-29
+Change Date:          2030-11-30
 
 Change License:       Mozilla Public License, Version 2.0
 
-For information about alternative licensing arrangements for the Licensed Work,
-please contact DairyForge LLC.
+For information about alternative licensing arrangements, commercial enterprise
+subscriptions, or hosted Cloud access for the Licensed Work, please contact
+DairyForge LLC / Helmian Labs at support@helmian.cloud or visit
+https://helmian.cloud/pricing.
 
 -----------------------------------------------------------------------------
 

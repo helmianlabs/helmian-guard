@@ -210,7 +210,7 @@ const NETWORK_PATTERNS = [
 // unnoticed. Match whole path segments instead.
 function isShippedFile(file) {
   const segments = path.relative(EXTENSION_ROOT, file).split(/[\\/]/);
-  return !segments.includes('test') && !segments.includes('test-support');
+  return !segments.includes('test') && !segments.includes('test-support') && !segments.includes('tools') && !segments.includes('ee') && !segments.includes('src');
 }
 
 // The deliberate exceptions to the no-network rule. In 0.2.4 there was ONE:

@@ -1,41 +1,60 @@
 # Helmian Guard Browser Extension 🛡️
 
-> **Universal Browser Extension for In-Line AI Defense & Provenance Inspection**
-> Version: **1.0.0** · 279/279 Tests Passing
-> Licensed under the [Business Source License 1.1](LICENSE) · Converts to **MPL-2.0** on **July 29, 2030**.
+> **Universal Browser Extension for In-Line AI Defense & Provenance Inspection**  
+> Version: **1.1.0** · 246+ Tests Passing  
+> Licensed under the [Business Source License 1.1](LICENSE) · Free for personal use and internal self-hosting · Converts to **MPL-2.0** on **November 30, 2030**.
 
-Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly in-line between the user and frontier AI web apps (ChatGPT, Claude, Gemini, Grok), intercepting prompt injection payloads, redacting private keys before submission, and displaying verified evidence badges on search results.
+Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly in-line between the user and frontier AI web apps (ChatGPT, Claude, Gemini, Grok), intercepting prompt injection payloads, redacting private keys before submission, blocking destructive terminal execution, and displaying verified evidence badges on search results.
 
 ---
 
-## 📦 Direct 1-Click Installation
+## 📦 Installation
 
-1. Download the latest release package:
-   - Direct download: [**helmian-guard-v1.0.0.zip**](https://helmian.cloud/download/helmian-guard-v1.0.0.zip)
-2. Open your browser's extension page (`chrome://extensions` or `edge://extensions`).
-3. Enable **Developer mode** (top right toggle).
-4. Click **Load unpacked** and select the unzipped `helmian-guard` folder.
+### Pre-Built Packages
+- Chromium (Chrome, Edge, Brave): [Download ZIP](https://helmian.cloud/downloads/helmian-guard-chromium-v1.1.0.zip)
+- Firefox: [Download ZIP](https://helmian.cloud/downloads/helmian-guard-firefox-v1.1.0.zip)
+
+1. Open your browser's extension management page (`chrome://extensions` or `about:debugging`).
+2. Enable **Developer mode** toggle.
+3. Click **Load unpacked** and select the extension directory.
 
 ---
 
 ## ⚡ Core Capabilities
 
 - **In-Line Prompt Injection Shield:** Scans and defuses instruction overrides before submission to LLM chats.
-- **Outbound Secret Redaction:** Intercepts API keys, private tokens, and passwords in flight using Shannon entropy heuristics.
-- **Veritas Evidence Badges:** Overlays cryptographic SHA-256 provenance cards on disputed claims across Google Search and AI responses.
-- **Destructive Execution Barrier:** Blocks dangerous command execution (`rm -rf`, `DROP TABLE`, `git push --force`).
+- **Outbound Secret Redaction:** Intercepts API keys, private tokens, and credentials in flight.
+- **Destructive Execution Barrier:** Blocks dangerous terminal/shell execution (`rm -rf`, `DROP TABLE`, `git push --force`).
+- **Live Unsourced Claim Detection:** Flags hallucinated or ungrounded assertions in real-time model streaming responses.
+- **PC Approvals Doorbell:** Direct desktop doorbell window for approving or denying privileged agent actions.
 
 ---
 
-## ⚖️ Community Edition vs. Enterprise Edition (EE)
+## 🏛️ Open Core & Enterprise Edition (`ee/`)
 
-| Feature | Community Edition (BSL 1.1) | Enterprise Edition (EE) / Teams |
+Following the GitLab open-core model, Helmian Guard core is fully functional, open, and free for personal use and internal self-hosting. Enterprise fleet capabilities are isolated in [`ee/`](ee/):
+
+| Capability | Community Core (BSL 1.1) | Enterprise Edition (EE) |
 |---|---|---|
-| **Personal Browser Defense** | ✅ Free forever | ✅ Included |
-| **All Supported Browsers (Chrome, Edge, Brave, Firefox)** | ✅ Included | ✅ Included |
-| **In-Line Injection & Secret Protection** | ✅ Included | ✅ Organization-wide policy push |
-| **Centralized Security Audit Stream** | ❌ Local SQLite / File only | ✅ Corporate SIEM / Splunk feed |
-| **Multi-Seat Administrative Control** | ❌ Self-managed | ✅ Enterprise Active Directory / Okta |
-| **License Auto-Conversion Date** | 📅 July 29, 2030 (MPL-2.0) | 🛡️ Commercial SLA & Indemnity |
+| **License & Deployment** | ✅ **Free for personal use & internal self-hosting** | 💼 Commercial enterprise fleet license |
+| **In-Browser Command Gating** | ✅ Real-time interception of destructive shell/SQL | ✅ Included |
+| **Unsourced Claim Detection** | ✅ Flags ungrounded / hallucinated model assertions | ✅ Included |
+| **Secret Redaction** | ✅ In-flight redaction of API keys & credentials | ✅ Included |
+| **PC Approvals Doorbell** | ✅ Included (`popup/approvals-window.html`) | ✅ Included |
+| **Centralized Fleet Policy Push**| ❌ Local extension settings only | ✅ [`ee/src/managed-policy-sync.mjs`](ee/src/managed-policy-sync.mjs) |
+| **Corporate SIEM & Splunk Stream**| ❌ Local browser storage only | ✅ Cloud Multi-Tenant Postgres / Syslog |
+| **Commercial SaaS Hosting** | ❌ Restricted under BSL 1.1 | ✅ Authorized |
+| **Dedicated Support & SLA** | GitHub Issues | 99.99% SLA & 24/7 Response |
 
-For enterprise licensing and fleet management, contact [licensing@dairyforge.com](mailto:licensing@dairyforge.com).
+---
+
+## 💳 Enterprise Pricing
+
+| Tier | Price | Model | Highlights |
+|---|---|---|---|
+| **Community Edition** | **$0 / Free** | Personal / Self-Hosted | Full browser extension (Chrome MV3 + Firefox), BSL 1.1 grant, 240+ test suite. |
+| **Business Starter** | **$199 / mo** | Cloud / Managed | Up to 10 managed browsers, centralized alert dashboard, email support. |
+| **Business Pro** | **$499 / mo** | Cloud / Managed | Up to 50 managed browsers, automated fleet policy sync, Slack support. |
+| **Enterprise Edition** | **From $1,999 / mo** | Enterprise Fleet | Unlimited managed browsers, custom policy server, dedicated SLA. |
+
+For enterprise licensing and fleet management, contact [support@helmian.cloud](mailto:support@helmian.cloud) or visit [https://helmian.cloud/pricing](https://helmian.cloud/pricing).

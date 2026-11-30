@@ -1,0 +1,18 @@
+Helmian Guard Enterprise Edition (EE) License
+Copyright (c) 2026 DairyForge LLC / Helmian Labs. All rights reserved.
+
+The files located in this "ee/" directory and its subdirectories constitute
+the Enterprise Edition ("EE") extensions of Helmian Guard.
+
+USAGE TERMS:
+1. Evaluation & Development: You may inspect and evaluate the EE code in
+   non-production development environments.
+2. Production Use: Use of Helmian Guard EE features in production across
+   managed enterprise fleets requires an active commercial Enterprise
+   subscription from DairyForge LLC / Helmian Labs.
+3. No Redistribution: You may not redistribute, sub-license, white-label, or
+   provide EE features as a commercial hosted service without an explicit
+   commercial agreement.
+
+To obtain an Enterprise license key, purchase a subscription, or discuss custom
+deployments, visit https://helmian.cloud/pricing or contact support@helmian.cloud.

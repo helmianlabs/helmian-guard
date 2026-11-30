@@ -24,14 +24,14 @@ import path from 'node:path';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-export const REPO_ROOT = path.resolve(HERE, '..', '..');
+export const REPO_ROOT = path.resolve(HERE, '..');
 
 function source(...parts) {
   return path.join(REPO_ROOT, ...parts);
 }
 
 function generated(name) {
-  return path.join(REPO_ROOT, 'extension', 'generated', name);
+  return path.join(REPO_ROOT, 'generated', name);
 }
 
 /**

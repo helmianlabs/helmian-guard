@@ -38,11 +38,11 @@ import {
 
 import { loadContentScript } from '../test-support/load-content-script.mjs';
 
-import * as original from '../../src/core/governance.mjs';
+import * as original from '../src/core/governance.mjs';
 import * as copy from '../generated/helmion-governance.generated.js';
-import * as claimsOriginal from '../../src/core/unverified-claims.mjs';
+import * as claimsOriginal from '../src/core/unverified-claims.mjs';
 import * as claimsCopy from '../generated/helmion-unverified-claims.generated.js';
-import * as injectionOriginal from '../../src/core/injection-risk.mjs';
+import * as injectionOriginal from '../src/core/injection-risk.mjs';
 
 test('THE DRIFT TEST: the shipped copy is exactly what sync-kernel.mjs produces today', async () => {
   const onDisk = await readFile(GENERATED_FILE, 'utf8');

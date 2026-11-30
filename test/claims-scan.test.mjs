@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 
 import { scanPassage, scanProse, MAX_PASSAGE_LENGTH } from '../background/claims.js';
 import { scanCodeBlock } from '../background/scan.js';
-import * as original from '../../src/core/unverified-claims.mjs';
+import * as original from '../src/core/unverified-claims.mjs';
 
 test('a hedge welded to a checkable fact is flagged, with what to go and check', () => {
   const result = scanPassage('The retry limit is probably set in config.json.');
