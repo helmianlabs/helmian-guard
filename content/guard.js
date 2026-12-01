@@ -97,6 +97,7 @@
   const state = {
     broken: false,
     degraded: false,
+    contextInvalidated: false,
     // id -> element, not a bare Set of ids. Pruning needs the element itself so
     // it can ask `isConnected` instead of looking the id up with a selector
     // built by string concatenation — see pruneDetached.
@@ -213,7 +214,35 @@
     });
   }
 
+  function isContextInvalidated(error) {
+    const msg = error && error.message ? error.message : String(error || '');
+    return /Extension context invalidated/i.test(msg);
+  }
+
+  let activeWatch = null;
+  let healthTimer = null;
+
+  function handleContextInvalidated() {
+    if (state.contextInvalidated) return;
+    state.contextInvalidated = true;
+    state.broken = true;
+    if (healthTimer) {
+      clearInterval(healthTimer);
+      healthTimer = null;
+    }
+    if (activeWatch && typeof activeWatch.stop === 'function') {
+      try { activeWatch.stop(); } catch { /* ignore */ }
+    }
+    try {
+      HelmionUI.showBanner(
+        'Helmian Guard was updated or reloaded.',
+        'Reload this tab so the updated guard can watch it.',
+      );
+    } catch { /* ignore */ }
+  }
+
   function sendBadge() {
+    if (state.contextInvalidated) return;
     const message = {
       type: 'helmion:badge',
       dangerous: state.dangerousIds.size + (state.promptRiskActive ? 1 : 0),
@@ -226,6 +255,7 @@
         void chrome.runtime.lastError;
       });
     } catch (error) {
+      if (isContextInvalidated(error)) { handleContextInvalidated(); return; }
       console.warn('[Helmion Guard] badge update failed:', error.message);
     }
   }
@@ -233,6 +263,7 @@
   // Plain, bounded state for the toolbar popup. Internal exception, parser and
   // anchor details remain in the console and never become user-facing text.
   function sendStatus() {
+    if (state.contextInvalidated) return;
     const message = {
       type: 'helmion:status',
       protection: state.broken ? 'needs-attention' : (state.degraded ? 'limited' : 'active'),
@@ -241,6 +272,7 @@
     try {
       chrome.runtime.sendMessage(message, () => { void chrome.runtime.lastError; });
     } catch (error) {
+      if (isContextInvalidated(error)) { handleContextInvalidated(); return; }
       console.warn('[Helmion Guard] status update failed:', error.message);
     }
   }
@@ -1569,9 +1601,11 @@
   }
 
   async function claimsHealthCheck() {
+    if (state.contextInvalidated) return;
     try {
       await claimsSelfTest();
     } catch (error) {
+      if (isContextInvalidated(error)) { handleContextInvalidated(); return; }
       state.claimsHealthFailures += 1;
       if (state.claimsHealthFailures >= FAILURES_BEFORE_BANNER) {
         claimsFail(`the claim check failed its own test: ${error.message}`);
@@ -1583,11 +1617,13 @@
   }
 
   async function healthCheck(watch) {
+    if (state.contextInvalidated) return;
     let problem = null;
 
     try {
       await selfTest();
     } catch (error) {
+      if (isContextInvalidated(error)) { handleContextInvalidated(); return; }
       problem = `the detection chain failed its own test: ${error.message}`;
     }
 
@@ -1647,6 +1683,7 @@
       onIdle: onSignal,
       onError: (error) => fail('the page watcher threw.', error.message),
     });
+    activeWatch = watch;
 
     // Prove the chain works before claiming to guard anything.
     selfTest().then(
@@ -1655,7 +1692,10 @@
         sendBadge();
         sendStatus();
       },
-      (error) => fail('the detection chain failed its own test on load.', error.message),
+      (error) => {
+        if (isContextInvalidated(error)) { handleContextInvalidated(); return; }
+        fail('the detection chain failed its own test on load.', error.message);
+      },
     );
 
     // And the reading aid proves itself separately, so a failure in one is
@@ -1665,7 +1705,10 @@
         console.info('[Helmion Guard] claim self-test passed — reading this page for unsourced claims.');
         sendStatus();
       },
-      (error) => claimsFail('the claim check failed its own test on load.', error.message),
+      (error) => {
+        if (isContextInvalidated(error)) { handleContextInvalidated(); return; }
+        claimsFail('the claim check failed its own test on load.', error.message);
+      },
     );
 
     try {
@@ -1675,7 +1718,7 @@
       return;
     }
 
-    setInterval(() => {
+    healthTimer = setInterval(() => {
       healthCheck(watch);
       claimsHealthCheck();
     }, HEALTH_INTERVAL_MS);
@@ -1686,7 +1729,10 @@
     });
     window.addEventListener('unhandledrejection', (event) => {
       const reason = event && event.reason;
+      const stack = reason && reason.stack ? String(reason.stack) : '';
+      if (stack.indexOf('chrome-extension://') === -1) return;
       const message = reason && reason.message ? reason.message : String(reason);
+      if (isContextInvalidated(reason)) { handleContextInvalidated(); return; }
       console.error('[Helmion Guard] unhandled rejection:', message);
     });
   }
