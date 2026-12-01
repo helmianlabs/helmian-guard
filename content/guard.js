@@ -1504,7 +1504,7 @@
     const id = HelmionFlags.fingerprint(flag, SOURCE);
     if (state.flagsShown.has(id)) return;
     state.flagsShown.add(id);
-    HelmionUI.showFlagAlert(flag);
+    if (flag && flag.severity === 'high') HelmionUI.showFlagAlert(flag);
     try {
       chrome.runtime.sendMessage({ type: 'helmion:flag', flag: { ...flag, id, site: SOURCE } }, () => {
         void chrome.runtime.lastError;

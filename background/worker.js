@@ -820,7 +820,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const payload = message.settings || {};
       const isWrite = ['enabled', 'baseUrl', 'token', 'mailboxes', 'includeLegacy', 'dailyBudget', 'notify', 'showBadge', 'unreadPath', 'clearToken'].some((k) => Object.prototype.hasOwnProperty.call(payload, k));
       (isWrite ? setScribeSettings(ledger, payload).then(async (r) => { await syncScribeAlarm(); return r; }) : getScribeSettings(ledger))
-        .then((settings) => sendResponse({ ok: true, settings }))
+        .then(async (settings) => {
+          const authError = await ledger.get('helmion.scribe.authError').catch(() => '');
+          sendResponse({ ok: true, settings: { ...settings, authError: authError || '' } });
+        })
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }
@@ -855,17 +858,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const action = message.action;
       const run = async () => {
         if (action === 'status') return getScribeAuth(ledger);
-        if (action === 'signout') return scribeSignOut(ledger);
+        if (action === 'signout') {
+          await ledger.set('helmion.scribe.authError', '').catch(() => {});
+          return scribeSignOut(ledger);
+        }
         const s = await getScribeSettings(ledger);
         if (!s.baseUrl) throw new Error('Save the Scribe URL first');
         const id = identityApi();
         if (!id) throw new Error('This browser did not grant the identity permission needed for sign-in');
         const view = await scribeSignIn(ledger, s.baseUrl, { launch: id.launch, redirectUri: id.redirect });
+        await ledger.set('helmion.scribe.authError', '').catch(() => {});
         await setScribeSettings(ledger, { clearRejected: true });
         await syncScribeAlarm();
         return view;
       };
-      run().then((auth) => sendResponse({ ok: true, auth })).catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+      run()
+        .then((auth) => sendResponse({ ok: true, auth }))
+        .catch(async (error) => {
+          const msg = error?.message || String(error);
+          await ledger.set('helmion.scribe.authError', msg).catch(() => {});
+          sendResponse({ ok: false, error: msg });
+        });
       return true;
     }
 

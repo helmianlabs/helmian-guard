@@ -243,16 +243,15 @@ async function refreshExecutiveSettings() {
 
 $('execSave').addEventListener('click', async () => {
   const url = $('execUrl').value.trim();
-  if ($('execEnabled').checked && url) {
-    const granted = await requestOrigin(url);
-    if (!granted) { $('execStatus').textContent = 'Permission to reach that server was not granted, so nothing was saved.'; return; }
-  }
+  const enabled = $('execEnabled').checked;
   const saved = await askWithPayload('helmion:executive-settings', {
-    settings: { enabled: $('execEnabled').checked, serverUrl: url, deviceToken: $('execToken').value || undefined },
+    settings: { enabled, serverUrl: url, deviceToken: $('execToken').value || undefined },
   });
   if (!saved.ok) { $('execStatus').textContent = `Not saved: ${saved.error}`; return; }
   $('execToken').value = '';
-  if ($('execEnabled').checked && url) {
+  if (enabled && url) {
+    const granted = await requestOrigin(url);
+    if (!granted) { $('execStatus').textContent = 'Settings saved, but permission to reach that server was not granted.'; return; }
     const pair = await ask('helmion:executive-pair');
     if (!pair.ok) { $('execStatus').textContent = `Saved, but pairing failed: ${pair.error}`; return; }
   }
@@ -629,7 +628,11 @@ async function loadScribe() {
   $('scribeNotify').checked = s.notify === true;
   $('scribeBadge').checked = s.showBadge === true;
   if ($('scribeUnreadPath')) $('scribeUnreadPath').value = s.unreadPath || '/mailbox/unread';
-  $('scribeAuth').textContent = s.signedIn ? 'Signed in (read-only).' : (s.hasToken ? 'Using a pasted token (fallback).' : 'Not signed in.');
+  $('scribeAuth').textContent = s.signedIn
+    ? 'Signed in ✓ (read-only).'
+    : (s.hasToken
+      ? 'Using a pasted token (fallback).'
+      : (s.authError ? `Not signed in — ${s.authError}` : 'Not signed in.'));
   $('scribeToken').placeholder = s.hasToken ? 'Token saved (paste a new one to replace it)' : 'MAILBOX_STATUS_TOKEN or smk_… (mailbox.read)';
   renderInbox(await askWithPayload('helmion:scribe-inbox', { options: {} }));
 }
@@ -663,17 +666,18 @@ function renderInbox(r) {
 }
 $('scribeSave').addEventListener('click', async () => {
   const url = $('scribeUrl').value.trim();
-  if ($('scribeEnabled').checked && url) {
-    const granted = await requestOrigin(url);
-    if (!granted) { $('scribeStatus').textContent = 'Permission to reach that URL was not granted, so nothing was saved.'; return; }
-    if ($('scribeNotify').checked) await requestNotifications();
-  }
   const saved = await askWithPayload('helmion:scribe-settings', { settings: {
     enabled: $('scribeEnabled').checked, baseUrl: url, token: $('scribeToken').value || undefined,
     mailboxes: $('scribeMailboxes').value, includeLegacy: $('scribeLegacy').checked, notify: $('scribeNotify').checked, showBadge: $('scribeBadge').checked, ...($('scribeUnreadPath') ? { unreadPath: $('scribeUnreadPath').value } : {}),
   } });
   $('scribeToken').value = '';
-  $('scribeStatus').textContent = saved && saved.ok ? 'Saved.' : `Not saved: ${saved && saved.error}`;
+  if (!saved || !saved.ok) { $('scribeStatus').textContent = `Not saved: ${saved && saved.error}`; return; }
+  if ($('scribeEnabled').checked && url) {
+    const granted = await requestOrigin(url);
+    if (!granted) { $('scribeStatus').textContent = 'Settings saved, but permission to reach that URL was not granted.'; return; }
+    if ($('scribeNotify').checked) await requestNotifications();
+  }
+  $('scribeStatus').textContent = 'Saved.';
 });
 $('scribeRefresh').addEventListener('click', async () => renderInbox(await askWithPayload('helmion:scribe-inbox', { options: { force: true } })));
 loadScribe();
@@ -698,12 +702,12 @@ function requestSignInPermissions(url) {
 $('scribeSignIn').addEventListener('click', async () => {
   const url = $('scribeUrl').value.trim();
   if (!url) { $('scribeAuth').textContent = 'Enter and save the Scribe URL first.'; return; }
+  await askWithPayload('helmion:scribe-settings', { settings: { baseUrl: url } });
   const granted = await requestSignInPermissions(url);
   if (!granted) { $('scribeAuth').textContent = 'Sign-in needs permission to reach Scribe and to open its sign-in window.'; return; }
-  await askWithPayload('helmion:scribe-settings', { settings: { baseUrl: url } });
   $('scribeAuth').textContent = 'Opening the Scribe sign-in window…';
   const r = await askWithPayload('helmion:scribe-signin', { action: 'signin' });
-  $('scribeAuth').textContent = r && r.ok ? 'Signed in (read-only).' : `Not signed in: ${r && r.error}`;
+  $('scribeAuth').textContent = r && r.ok ? 'Signed in ✓ (read-only).' : `Not signed in — ${r && r.error}`;
 });
 $('scribeSignOut').addEventListener('click', async () => {
   await askWithPayload('helmion:scribe-signin', { action: 'signout' });
