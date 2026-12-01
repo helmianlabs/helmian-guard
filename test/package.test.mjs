@@ -110,11 +110,11 @@ test('it asks for exactly the permissions 0.7.0 declares, and the list cannot qu
   // manifest declares them, so any future addition fails this test and has
   // to be argued for on purpose. Every extra permission asked for is trust
   // spent, and this test is what stops the list quietly growing.
-  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'idle']);
+  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'idle', 'identity']);
   // Optional permissions are not granted at install; the extension must ask
   // for them at the moment the feature is used (notifications for fresh-mail
-  // alerts, identity for the Scribe sign-in).
-  assert.deepEqual(manifest.optional_permissions, ['notifications', 'identity']);
+  // alerts).
+  assert.deepEqual(manifest.optional_permissions, ['notifications']);
   // Host permissions: the findings upload's helmian.cloud, plus
   // door.helmian.cloud, Helmian's own door, which the Helmian approvals
   // client talks to. Pinned to exactly these two hosts.

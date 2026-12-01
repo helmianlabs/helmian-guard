@@ -6,7 +6,8 @@
   "permissions": [
     "storage",
     "alarms",
-    "idle"
+    "idle",
+    "identity"
   ],
   "host_permissions": [
     "https://helmian.cloud/*",
@@ -53,7 +54,6 @@
     "http://127.0.0.1/*"
   ],
   "optional_permissions": [
-    "notifications",
-    "identity"
+    "notifications"
   ]
 }

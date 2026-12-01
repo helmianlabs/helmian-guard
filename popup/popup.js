@@ -40,13 +40,32 @@ function row(entry) {
 
   const kind = document.createElement('span');
   kind.className = 'kind';
-  kind.textContent = entry.kind === 'unsourced-claim' ? 'UNSOURCED CLAIM' : 'DESTRUCTIVE';
+  kind.textContent = entry.kind === 'unsourced-claim'
+    ? 'UNSOURCED CLAIM'
+    : (entry.kind === 'ai-flag' ? 'AI FLAG' : 'DESTRUCTIVE');
   head.appendChild(kind);
 
   const when = document.createElement('span');
   when.className = 'when';
   when.textContent = `${fmt(entry.timestamp)} · ${entry.site || 'unknown site'}`;
   head.appendChild(when);
+
+  const actBtn = document.createElement('button');
+  actBtn.type = 'button';
+  actBtn.textContent = 'Dismiss';
+  actBtn.style.marginLeft = 'auto';
+  actBtn.style.padding = '2px 8px';
+  actBtn.style.fontSize = '11px';
+  actBtn.addEventListener('click', () => {
+    try {
+      const key = `${entry.kind || ''}|${entry.matched || ''}|${entry.text || ''}`;
+      const dismissed = JSON.parse(localStorage.getItem('helmion.dismissedEntries') || '[]');
+      if (!dismissed.includes(key)) dismissed.push(key);
+      localStorage.setItem('helmion.dismissedEntries', JSON.stringify(dismissed.slice(-200)));
+    } catch { /* ignore */ }
+    li.remove();
+  });
+  head.appendChild(actBtn);
   li.appendChild(head);
 
   const text = document.createElement('code');
@@ -114,7 +133,18 @@ async function refresh() {
   const held = await ask('helmion:ledger');
   const list = $('entries');
   list.textContent = '';
-  const entries = (held.ok ? held.entries : []).slice(-25).reverse();
+  let dismissed = [];
+  try { dismissed = JSON.parse(localStorage.getItem('helmion.dismissedEntries') || '[]'); } catch { dismissed = []; }
+  const seenKeys = new Set(dismissed);
+  const rawEntries = (held.ok ? held.entries : []).slice().reverse();
+  const entries = [];
+  for (const entry of rawEntries) {
+    const key = `${entry.kind || ''}|${entry.matched || ''}|${entry.text || ''}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    entries.push(entry);
+    if (entries.length >= 25) break;
+  }
   entries.forEach((entry) => list.appendChild(row(entry)));
   $('empty').hidden = entries.length > 0;
 }
@@ -234,11 +264,17 @@ async function refreshExecutiveSettings() {
   const s = result.settings;
   $('execEnabled').checked = s.enabled === true;
   $('execUrl').value = s.serverUrl || '';
+  const pairedNow = Boolean(s.enabled && s.paired);
+  const execUrlRow = typeof $('execUrl').closest === 'function' ? $('execUrl').closest('label') : null;
+  const execTokenRow = typeof $('execToken').closest === 'function' ? $('execToken').closest('label') : null;
+  if (execUrlRow) execUrlRow.hidden = pairedNow;
+  if (execTokenRow) execTokenRow.hidden = pairedNow;
+  $('execSave').hidden = pairedNow;
   $('execStatus').textContent = !s.enabled
     ? 'Off. Guard decides on this computer.'
     : !s.paired
       ? 'On, but not paired yet. Decisions stay local until pairing succeeds.'
-      : `On and paired. Server key id ${s.keyId} (compare it with the id your server printed).`;
+      : `On and paired ✓ (Key id ${s.keyId}).`;
 }
 
 $('execSave').addEventListener('click', async () => {
@@ -629,7 +665,12 @@ async function loadScribe() {
   $('scribeNotify').checked = s.notify === true;
   $('scribeBadge').checked = s.showBadge === true;
   if ($('scribeUnreadPath')) $('scribeUnreadPath').value = s.unreadPath || '/mailbox/unread';
-  $('scribeAuth').textContent = s.signedIn
+  const isSignedIn = Boolean(s.signedIn);
+  const scribeUrlRow = typeof $('scribeUrl').closest === 'function' ? $('scribeUrl').closest('label') : null;
+  if (scribeUrlRow) scribeUrlRow.hidden = isSignedIn;
+  $('scribeSignIn').hidden = isSignedIn;
+  $('scribeSignOut').hidden = !isSignedIn;
+  $('scribeAuth').textContent = isSignedIn
     ? 'Signed in ✓ (read-only).'
     : (s.hasToken
       ? 'Using a pasted token (fallback).'
@@ -692,8 +733,7 @@ loadScribe();
 function requestSignInPermissions(url) {
   const origin = originFor(url);
   if (!origin) return Promise.resolve(false);
-  const firefox = Boolean(globalThis.browser && globalThis.browser.runtime);
-  const want = firefox ? { origins: [origin] } : { permissions: ['identity'], origins: [origin] };
+  const want = { origins: [origin] };
   return new Promise((resolve) => {
     try {
       if (!chrome.permissions || typeof chrome.permissions.request !== 'function') { resolve(false); return; }

@@ -74,9 +74,11 @@
   function privacyFlags(text, lane) {
     if (!root.HelmionSanitize) return [];
     var result = root.HelmionSanitize.scan(text);
-    // An IP address in a reply is almost always an example or a server the
-    // user asked about. It is redacted from excerpts but is not a leak flag.
-    var signals = result.signals.filter(function notIp(s) { return s !== 'pii:ipv4'; });
+    // An IP address, email, or phone number in a reply is almost always
+    // public contact info or an example, not a leaked secret.
+    var signals = result.signals.filter(function notNoise(s) {
+      return s !== 'pii:ipv4' && s !== 'pii:email' && s !== 'pii:phone';
+    });
     if (!signals.length) return [];
     return [{
       kind: 'privacy-leak',
