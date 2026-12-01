@@ -75,7 +75,18 @@ export function defaultNudgeSettings() {
     mailboxes: { ...NUDGE_SITES },
     idleMinutes: DEFAULT_IDLE_MIN,
     dailyCapPerSite: DEFAULT_DAILY_CAP,
+    quietHours: { enabled: false, startHour: 22, endHour: 7, tzOffsetMinutes: 0 },
   };
+}
+
+export function isQuietHour(quietHours, now) {
+  if (!quietHours || quietHours.enabled !== true) return false;
+  const start = Number(quietHours.startHour);
+  const end = Number(quietHours.endHour);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > 23 || end < 0 || end > 23 || start === end) return false;
+  const offsetMs = (Number(quietHours.tzOffsetMinutes) || 0) * 60000;
+  const hour = new Date(now + offsetMs).getUTCHours();
+  return start < end ? (hour >= start && hour < end) : (hour >= start || hour < end);
 }
 
 async function readObj(storage, key) { const v = await storage.get(key); return v && typeof v === 'object' ? v : {}; }
@@ -89,10 +100,17 @@ export async function getNudgeSettings(storage) {
   for (const k of Object.keys(mailboxes)) if (s.mailboxes && typeof s.mailboxes[k] === 'string' && MAILBOX_RE.test(s.mailboxes[k])) mailboxes[k] = s.mailboxes[k];
   const idle = Number(s.idleMinutes);
   const cap = Number(s.dailyCapPerSite);
+  const qh = s.quietHours && typeof s.quietHours === 'object' ? s.quietHours : {};
   return {
     enabled: s.enabled === true, killed: s.killed === true, sites, mailboxes,
     idleMinutes: Number.isFinite(idle) && idle >= 1 && idle <= 120 ? idle : d.idleMinutes,
     dailyCapPerSite: Number.isInteger(cap) && cap >= 1 && cap <= 200 ? cap : d.dailyCapPerSite,
+    quietHours: {
+      enabled: qh.enabled === true,
+      startHour: Number.isInteger(Number(qh.startHour)) ? Number(qh.startHour) : d.quietHours.startHour,
+      endHour: Number.isInteger(Number(qh.endHour)) ? Number(qh.endHour) : d.quietHours.endHour,
+      tzOffsetMinutes: Number.isFinite(Number(qh.tzOffsetMinutes)) ? Number(qh.tzOffsetMinutes) : 0,
+    },
   };
 }
 
@@ -120,6 +138,24 @@ export async function setNudgeSettings(storage, patch = {}) {
     const n = Number(patch.dailyCapPerSite);
     if (!Number.isInteger(n) || n < 1 || n > 200) throw new Error('Daily cap must be a whole number from 1 to 200');
     cur.dailyCapPerSite = n;
+  }
+  if (patch.quietHours && typeof patch.quietHours === 'object') {
+    if (typeof patch.quietHours.enabled === 'boolean') cur.quietHours.enabled = patch.quietHours.enabled;
+    if (patch.quietHours.startHour !== undefined) {
+      const h = Number(patch.quietHours.startHour);
+      if (!Number.isInteger(h) || h < 0 || h > 23) throw new Error('Quiet hours startHour must be 0..23');
+      cur.quietHours.startHour = h;
+    }
+    if (patch.quietHours.endHour !== undefined) {
+      const h = Number(patch.quietHours.endHour);
+      if (!Number.isInteger(h) || h < 0 || h > 23) throw new Error('Quiet hours endHour must be 0..23');
+      cur.quietHours.endHour = h;
+    }
+    if (patch.quietHours.tzOffsetMinutes !== undefined) {
+      const tz = Number(patch.quietHours.tzOffsetMinutes);
+      if (!Number.isFinite(tz) || tz < -840 || tz > 840) throw new Error('Quiet hours tzOffsetMinutes out of range');
+      cur.quietHours.tzOffsetMinutes = tz;
+    }
   }
   await storage.set(NUDGE_SETTINGS_KEY, cur);
   return cur;
@@ -150,6 +186,7 @@ export function decideNudge({ settings, state, site, tabId, mailbox, items, now 
   if (!site || !(site in settings.sites)) return { ok: false, reason: 'unknown-site' };
   if (!settings.sites[site]) return { ok: false, reason: 'site-off' };
   if (settings.mailboxes[site] !== mailbox) return { ok: false, reason: 'not-this-sites-mailbox' };
+  if (isQuietHour(settings.quietHours, now)) return { ok: false, reason: 'quiet-hours' };
   const paused = Number(state.sitePausedUntil[site] || 0);
   if (paused > now) return { ok: false, reason: 'site-paused-dom-mismatch' };
   const list = Array.isArray(items) ? items : [];
@@ -191,6 +228,7 @@ export async function logNudge(storage, entry) {
     at: new Date(Number(entry.now) || Date.now()).toISOString(),
     site: String(entry.site || ''), tabId: entry.tabId == null ? null : Number(entry.tabId),
     mailbox: String(entry.mailbox || ''), cursor: entry.cursor == null ? null : Number(entry.cursor),
+    ...(entry.correlationId ? { correlationId: String(entry.correlationId).slice(0, 128) } : {}),
     outcome: String(entry.outcome || ''), reason: String(entry.reason || '').slice(0, 120),
   };
   log.push(row);

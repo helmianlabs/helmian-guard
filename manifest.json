@@ -49,11 +49,10 @@
     "default_popup": "popup/popup.html"
   },
   "optional_host_permissions": [
-    "https://*/*",
-    "http://localhost/*",
-    "http://127.0.0.1/*"
+    "https://*/*"
   ],
   "optional_permissions": [
-    "notifications"
+    "notifications",
+    "nativeMessaging"
   ]
 }

@@ -81,10 +81,21 @@
     try { return Boolean(root.HelmionStreamWatch && root.HelmionStreamWatch.isStreaming(doc)); } catch (e) { return true; } // unknown = busy
   }
 
+  function looksLoggedOut(doc) {
+    try {
+      var path = String((doc.location && doc.location.pathname) || '').toLowerCase();
+      if (/\/(?:login|signin|sign-in|auth|oauth)(?:\/|$)/.test(path)) return true;
+      var pw = doc.querySelector && doc.querySelector('input[type="password"]');
+      if (pw && visible(pw)) return true;
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
   function probe(doc, opts) {
     var site = siteKey((doc.location && doc.location.hostname) || (root.location && root.location.hostname));
     var adapter = site && ADAPTERS[site];
     if (!adapter) return { ok: false, reason: 'dom-mismatch', detail: 'no adapter for this site' };
+    if (looksLoggedOut(doc)) return { ok: false, reason: 'browser-logged-out', detail: 'site login screen detected' };
     var composer = first(doc, adapter.composer);
     if (!composer) return { ok: false, reason: 'dom-mismatch', detail: 'composer not found' };
     if (norm(text(composer))) return { ok: false, reason: 'busy', detail: 'composer not empty' };

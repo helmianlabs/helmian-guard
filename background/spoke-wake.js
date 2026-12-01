@@ -1,0 +1,273 @@
+// Commercial AutoNudge Spoke <-> Guard Extension bridge (zero TCP listeners).
+//
+// Receives compact Ed25519-signed wake envelopes from the local Spoke over
+// Chrome Native Messaging (which bridges to Spoke's ACL-hardened session
+// Named Pipe / UDS — never localhost HTTP, never open ports).
+//
+// Fail-closed verification inside the extension:
+//   - Ed25519 signature against pinned relay public key
+//   - aud === 'helmian-autonudge-wake-v1'
+//   - capability === 'wake.read' ONLY (wake can never grant act/write authority)
+//   - zero forbidden fields (no prompt/body/command/secret)
+//   - actionHash matches canonical fields
+//   - exp/iat within bounds + durable replay nonce check
+//   - tenant/device binding + Guard nudge-policy (off by default, kill switch,
+//     per-site opt-in, quiet hours, cooldown, daily cap)
+//
+// Only the fixed Guard-authored wake text (nudgeText(mailbox)) is ever typed.
+
+import { canonicalJson, sha256Hex } from './verify.js';
+import {
+  decideNudge,
+  getNudgeSettings,
+  liveTabs,
+  logNudge,
+  nudgeText,
+  pauseSite,
+  readNudgeState,
+  recordNudge,
+} from './nudge-policy.js';
+
+export const WAKE_ENVELOPE_AUDIENCE = 'helmian-autonudge-wake-v1';
+export const WAKE_CAPABILITY = 'wake.read';
+export const SPOKE_NATIVE_HOST = 'com.helmian.spoke';
+export const SPOKE_WAKE_SETTINGS_KEY = 'helmion.spoke.wake.settings';
+export const SPOKE_WAKE_REPLAYS_KEY = 'helmion.spoke.wake.replays';
+const MAX_WAKE_TTL_SECONDS = 300;
+const CLOCK_SKEW_SECONDS = 30;
+export const MAX_WAKE_ENVELOPE_BYTES = 2048;
+
+const FORBIDDEN_FIELDS = new Set([
+  'prompt', 'body', 'message', 'messages', 'history', 'transcript', 'context',
+  'tools', 'toolcatalog', 'tool_catalog', 'catalog', 'systemprompt', 'system_prompt',
+  'content', 'subject', 'command', 'cmd',
+  'shell', 'args', 'argv', 'script', 'code', 'secret', 'token',
+  'apikey', 'api_key', 'password', 'authorization', 'env',
+]);
+
+function base64urlToBytes(text) {
+  const b64 = String(text).replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export async function wakeActionHashBrowser(claims) {
+  return sha256Hex(canonicalJson({
+    capability: String(claims.capability),
+    deviceId: String(claims.deviceId),
+    messageId: Number(claims.messageId),
+    provider: String(claims.provider),
+    seatId: String(claims.seatId),
+    tenantId: String(claims.tenantId),
+    threadId: claims.threadId == null ? null : Number(claims.threadId),
+  }));
+}
+
+export async function verifyWakeEnvelopeBrowser(envelope, pinned, {
+  expectedTenantId = null,
+  expectedDeviceId = null,
+  now = Date.now(),
+} = {}) {
+  try {
+    if (!envelope || typeof envelope.payload !== 'string' || typeof envelope.signature !== 'string' || typeof envelope.keyId !== 'string') {
+      return { ok: false, code: 'malformed-envelope', error: 'malformed wake envelope' };
+    }
+    if (envelope.payload.length > MAX_WAKE_ENVELOPE_BYTES * 2) {
+      return { ok: false, code: 'envelope-too-large', error: `wake envelope exceeds ${MAX_WAKE_ENVELOPE_BYTES} byte cap` };
+    }
+    if (!pinned || !pinned.publicKeyJwk || !pinned.keyId) {
+      return { ok: false, code: 'no-pinned-key', error: 'no pinned relay key' };
+    }
+    if (envelope.keyId !== pinned.keyId) {
+      return { ok: false, code: 'key-id-mismatch', error: 'unpinned relay keyId' };
+    }
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'OKP', crv: 'Ed25519', x: pinned.publicKeyJwk.x },
+      { name: 'Ed25519' },
+      false,
+      ['verify'],
+    );
+    const sigOk = await crypto.subtle.verify(
+      { name: 'Ed25519' },
+      key,
+      base64urlToBytes(envelope.signature),
+      new TextEncoder().encode(envelope.payload),
+    );
+    if (!sigOk) return { ok: false, code: 'bad-signature', error: 'invalid Ed25519 signature' };
+
+    const decodedBytes = base64urlToBytes(envelope.payload);
+    if (decodedBytes.byteLength > MAX_WAKE_ENVELOPE_BYTES) {
+      return { ok: false, code: 'envelope-too-large', error: `wake claims exceed ${MAX_WAKE_ENVELOPE_BYTES} byte cap` };
+    }
+    const claims = JSON.parse(new TextDecoder().decode(decodedBytes));
+    if (!claims || typeof claims !== 'object' || Array.isArray(claims)) {
+      return { ok: false, code: 'malformed-claims', error: 'claims must be an object' };
+    }
+    for (const k of Object.keys(claims)) {
+      if (FORBIDDEN_FIELDS.has(k.toLowerCase())) {
+        return { ok: false, code: 'forbidden-fields', error: `forbidden field in wake envelope: ${k}` };
+      }
+    }
+    if (claims.aud !== WAKE_ENVELOPE_AUDIENCE) return { ok: false, code: 'wrong-audience', error: 'wrong wake audience' };
+    if (claims.capability !== WAKE_CAPABILITY) return { ok: false, code: 'capability-escalation', error: 'wake capability must be wake.read' };
+    if (claims.provider !== 'browser') return { ok: false, code: 'wrong-provider', error: 'extension only handles browser wakes' };
+    if (typeof claims.iat !== 'number' || typeof claims.exp !== 'number') return { ok: false, code: 'invalid-timestamps', error: 'invalid timestamps' };
+    const nowSec = now / 1000;
+    if (claims.exp <= claims.iat || (claims.exp - claims.iat) > MAX_WAKE_TTL_SECONDS) return { ok: false, code: 'invalid-ttl', error: 'invalid wake TTL' };
+    if (claims.iat > nowSec + CLOCK_SKEW_SECONDS) return { ok: false, code: 'future-iat', error: 'wake issued in future' };
+    if (claims.exp <= nowSec) return { ok: false, code: 'expired', error: 'wake envelope expired' };
+    if (!claims.nonce || String(claims.nonce).length < 16) return { ok: false, code: 'invalid-nonce', error: 'invalid nonce' };
+    if (expectedTenantId && claims.tenantId !== expectedTenantId) return { ok: false, code: 'tenant-mismatch', error: 'tenant mismatch' };
+    if (expectedDeviceId && claims.deviceId !== expectedDeviceId) return { ok: false, code: 'device-mismatch', error: 'device mismatch' };
+
+    const expectedHash = await wakeActionHashBrowser(claims);
+    if (claims.actionHash !== expectedHash) return { ok: false, code: 'action-hash-mismatch', error: 'actionHash mismatch' };
+    return { ok: true, claims };
+  } catch (err) {
+    return { ok: false, code: 'verification-error', error: err?.message || String(err) };
+  }
+}
+
+async function claimBrowserReplay(storage, nonce, envelopeId, expMs, now) {
+  const raw = await storage.get(SPOKE_WAKE_REPLAYS_KEY);
+  const map = raw && typeof raw === 'object' ? { ...raw } : {};
+  for (const [k, exp] of Object.entries(map)) if (Number(exp) <= now) delete map[k];
+  const nKey = `n:${nonce}`;
+  const eKey = `e:${envelopeId}`;
+  if (map[nKey] || map[eKey]) return false;
+  map[nKey] = expMs;
+  map[eKey] = expMs;
+  await storage.set(SPOKE_WAKE_REPLAYS_KEY, map);
+  return true;
+}
+
+export async function getSpokeWakeSettings(storage) {
+  const v = await storage.get(SPOKE_WAKE_SETTINGS_KEY);
+  const s = v && typeof v === 'object' ? v : {};
+  return {
+    enabled: s.enabled === true,
+    tenantId: typeof s.tenantId === 'string' ? s.tenantId : '',
+    deviceId: typeof s.deviceId === 'string' ? s.deviceId : '',
+    pinned: s.pinned && s.pinned.keyId && s.pinned.publicKeyJwk ? s.pinned : null,
+  };
+}
+
+export async function setSpokeWakeSettings(storage, patch = {}) {
+  const cur = await getSpokeWakeSettings(storage);
+  const next = { ...cur };
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (typeof patch.tenantId === 'string') next.tenantId = patch.tenantId.trim();
+  if (typeof patch.deviceId === 'string') next.deviceId = patch.deviceId.trim();
+  if (patch.pinned !== undefined) next.pinned = patch.pinned;
+  await storage.set(SPOKE_WAKE_SETTINGS_KEY, next);
+  return next;
+}
+
+/**
+ * Verify and execute ONE signed wake envelope arriving from Spoke.
+ * Returns a correlated receipt object for Spoke to decide whether to ACK.
+ */
+export async function handleSpokeWakeEnvelope(storage, envelope, {
+  pinned = null,
+  expectedTenantId = null,
+  expectedDeviceId = null,
+  sendToTab,
+  now = Date.now(),
+} = {}) {
+  const cfg = await getSpokeWakeSettings(storage);
+  const pin = pinned || cfg.pinned;
+  const tenantId = expectedTenantId || cfg.tenantId || null;
+  const deviceId = expectedDeviceId || cfg.deviceId || null;
+
+  const v = await verifyWakeEnvelopeBrowser(envelope, pin, { expectedTenantId: tenantId, expectedDeviceId: deviceId, now });
+  if (!v.ok) {
+    await logNudge(storage, { now, outcome: 'rejected', reason: v.code });
+    return { ok: false, outcome: 'rejected', reason: v.code, detail: v.error };
+  }
+  const { claims } = v;
+  const claimed = await claimBrowserReplay(storage, claims.nonce, claims.envelopeId, claims.exp * 1000, now);
+  if (!claimed) {
+    await logNudge(storage, { now, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'rejected', reason: 'replay-rejected' });
+    return { ok: false, outcome: 'rejected', reason: 'replay-rejected', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+  }
+
+  const settings = await getNudgeSettings(storage);
+  const tabs = await liveTabs(storage, now);
+  const matchingTabs = tabs.filter((t) => settings.mailboxes[t.site] === claims.seatId);
+  if (!matchingTabs.length) {
+    await logNudge(storage, { now, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'deferred', reason: 'tab-unavailable' });
+    return { ok: false, outcome: 'deferred', reason: 'tab-unavailable', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+  }
+
+  const state = await readNudgeState(storage);
+  for (const { tabId, site } of matchingTabs) {
+    const decision = decideNudge({
+      settings,
+      state,
+      site,
+      tabId,
+      mailbox: claims.seatId,
+      items: [{ id: claims.messageId, subject: '' }],
+      now,
+    });
+    if (!decision.ok) {
+      await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'policy-denied', reason: decision.reason });
+      return { ok: false, outcome: 'policy-denied', reason: decision.reason, correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+    }
+    let answer = null;
+    try {
+      answer = await sendToTab(tabId, {
+        type: 'helmion:nudge-try',
+        text: nudgeText(claims.seatId), // fixed Guard-authored wake text ONLY
+        idleMinutes: settings.idleMinutes,
+        correlationId: claims.correlationId,
+      });
+    } catch { answer = null; }
+    if (!answer) {
+      return { ok: false, outcome: 'deferred', reason: 'tab-unavailable', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+    }
+    if (answer.ok) {
+      await recordNudge(storage, { site, tabId, mailbox: claims.seatId, cursor: claims.messageId, now });
+      await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'sent', reason: 'spoke-wake-sent' });
+      return { ok: true, outcome: 'sent', tabId, site, correlationId: claims.correlationId, envelopeId: claims.envelopeId, messageRead: answer.messageRead === true };
+    }
+    if (answer.reason === 'busy' || answer.reason === 'browser-logged-out') {
+      await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'deferred', reason: answer.reason });
+      return { ok: false, outcome: 'deferred', reason: answer.reason, detail: answer.detail || '', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+    }
+    await pauseSite(storage, site, now);
+    await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: answer.reason || 'failed', reason: answer.detail || '' });
+    return { ok: false, outcome: 'failed', reason: answer.reason || 'failed', detail: answer.detail || '', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+  }
+  return { ok: false, outcome: 'deferred', reason: 'tab-unavailable', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
+}
+
+/**
+ * Connect to local Spoke via Chrome Native Messaging (zero TCP ports).
+ * Only connects when nativeMessaging optional permission is explicitly granted.
+ */
+export function connectSpokeNativeBridge(storage, {
+  hostName = SPOKE_NATIVE_HOST,
+  sendToTab,
+  onDisconnect = () => {},
+} = {}) {
+  if (!chrome.runtime || typeof chrome.runtime.connectNative !== 'function') {
+    return null;
+  }
+  const port = chrome.runtime.connectNative(hostName);
+  port.onMessage.addListener((msg) => {
+    if (!msg || msg.type !== 'helmian:spoke-wake' || !msg.envelope) return;
+    handleSpokeWakeEnvelope(storage, msg.envelope, { sendToTab }).then((receipt) => {
+      try { port.postMessage({ type: 'helmian:spoke-wake-receipt', id: msg.id ?? null, ...receipt }); } catch {}
+    });
+  });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    onDisconnect();
+  });
+  return port;
+}

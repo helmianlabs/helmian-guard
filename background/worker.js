@@ -58,6 +58,12 @@ import {
 import {
   getNudgeSettings, queuePending, readNudgeLog, runNudges, setNudgeSettings, noteTab, siteForHost,
 } from './nudge-policy.js';
+import {
+  connectSpokeNativeBridge,
+  getSpokeWakeSettings,
+  handleSpokeWakeEnvelope,
+  setSpokeWakeSettings,
+} from './spoke-wake.js';
 import { scanProse, scanProseProvenance } from './claims.js';
 import {
   getUploadSettings,
@@ -206,6 +212,7 @@ const PRIVILEGED_TYPES = new Set([
   'helmion:scribe-nudge',
   'helmion:scribe-signin',
   'helmion:nudge-settings',
+  'helmion:spoke-wake-settings',
   'helmion:approvals-view',
   'helmion:approvals-signin',
   'helmion:approvals-decide',
@@ -850,6 +857,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const write = Object.keys(payload).length > 0;
       (write ? setNudgeSettings(ledger, payload) : getNudgeSettings(ledger))
         .then(async (settings) => sendResponse({ ok: true, settings, log: (await readNudgeLog(ledger)).slice(-20).reverse() }))
+        .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+      return true;
+    }
+
+    if (type === 'helmion:spoke-wake-settings') {
+      const payload = message.settings || {};
+      const write = Object.keys(payload).length > 0;
+      (write ? setSpokeWakeSettings(ledger, payload) : getSpokeWakeSettings(ledger))
+        .then(async (settings) => {
+          if (write && settings.enabled) {
+            try { connectSpokeNativeBridge(ledger, { sendToTab }); } catch {}
+          }
+          sendResponse({ ok: true, settings });
+        })
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }

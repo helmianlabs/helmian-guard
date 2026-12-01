@@ -113,8 +113,8 @@ test('it asks for exactly the permissions 0.7.0 declares, and the list cannot qu
   assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'idle', 'identity']);
   // Optional permissions are not granted at install; the extension must ask
   // for them at the moment the feature is used (notifications for fresh-mail
-  // alerts).
-  assert.deepEqual(manifest.optional_permissions, ['notifications']);
+  // alerts; nativeMessaging for commercial Spoke zero-TCP-port local IPC).
+  assert.deepEqual(manifest.optional_permissions, ['notifications', 'nativeMessaging']);
   // Host permissions: the findings upload's helmian.cloud, plus
   // door.helmian.cloud, Helmian's own door, which the Helmian approvals
   // client talks to. Pinned to exactly these two hosts.
@@ -122,13 +122,10 @@ test('it asks for exactly the permissions 0.7.0 declares, and the list cannot qu
     'https://helmian.cloud/*',
     'https://door.helmian.cloud/*',
   ]);
-  // Optional host permissions, requested only when a feature needs them:
-  // https for user-approved local policy endpoints, http for localhost
-  // development endpoints. Pinned exactly as declared.
+  // Optional host permissions: commercial builds use HTTPS only (zero localhost
+  // HTTP/TCP listeners). Local Spoke integration uses nativeMessaging IPC.
   assert.deepEqual(manifest.optional_host_permissions, [
     'https://*/*',
-    'http://localhost/*',
-    'http://127.0.0.1/*',
   ]);
 });
 
@@ -242,6 +239,7 @@ const NETWORK_ALLOWLIST = [
   'background/pc-approvals-client.js',
   'background/scribe-auth.js',
   'background/scribe-client.js',
+  'background/spoke-wake.js',
   'background/upload.js',
 ];
 
@@ -272,7 +270,7 @@ test('nothing outside the seven background client modules calls out to the netwo
   }
 });
 
-test('the network allowlist holds exactly the seven background client modules', async () => {
+test('the network allowlist holds exactly the eight background client modules', async () => {
   assert.deepEqual(NETWORK_ALLOWLIST, [
     'background/approvals-client.js',
     'background/executive.js',
@@ -280,6 +278,7 @@ test('the network allowlist holds exactly the seven background client modules', 
     'background/pc-approvals-client.js',
     'background/scribe-auth.js',
     'background/scribe-client.js',
+    'background/spoke-wake.js',
     'background/upload.js',
   ]);
   const files = await listJsFiles(EXTENSION_ROOT);
