@@ -199,7 +199,7 @@
 
   function insideSkippedRegion(element) {
     if (typeof element.closest !== 'function') return false;
-    return Boolean(element.closest('pre, code, textarea, [data-helmion-ui]'));
+    return Boolean(element.closest('pre, code, textarea, [data-helmion-ui], footer, nav, aside, [role="contentinfo"], [role="navigation"], [role="banner"]'));
   }
 
   function hasNestedCandidate(element, nestingSelector) {

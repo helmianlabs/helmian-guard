@@ -711,12 +711,15 @@ $('scribeSignOut').addEventListener('click', async () => {
 });
 
 // ─── Auto-nudge ────────────────────────────────────────────────────────────
-const NUDGE_SITES = ['chatgpt.com', 'claude.ai', 'grok.com', 'gemini.google.com'];
+const NUDGE_SITES = ['chatgpt.com', 'claude.ai', 'grok.com', 'gemini.google.com', 'chat.mistral.ai'];
 function renderNudge(r) {
   if (!r || !r.ok) { $('nudgeStatus').textContent = `Could not load: ${r && r.error}`; return; }
   const s = r.settings;
   $('nudgeEnabled').checked = s.enabled; $('nudgeKilled').checked = s.killed;
-  for (const site of NUDGE_SITES) $(`nudgeSite-${site}`).checked = s.sites[site] === true;
+  for (const site of NUDGE_SITES) {
+    const el = $(`nudgeSite-${site}`);
+    if (el) el.checked = s.sites[site] === true;
+  }
   $('nudgeIdle').value = s.idleMinutes; $('nudgeCap').value = s.dailyCapPerSite;
   const list = $('nudgeLog'); list.textContent = '';
   for (const row of r.log || []) {
@@ -728,7 +731,10 @@ function renderNudge(r) {
 async function loadNudge() { renderNudge(await askWithPayload('helmion:nudge-settings', { settings: {} })); }
 $('nudgeSave').addEventListener('click', async () => {
   const sites = {};
-  for (const site of NUDGE_SITES) sites[site] = $(`nudgeSite-${site}`).checked;
+  for (const site of NUDGE_SITES) {
+    const el = $(`nudgeSite-${site}`);
+    sites[site] = el ? el.checked : false;
+  }
   const r = await askWithPayload('helmion:nudge-settings', { settings: {
     enabled: $('nudgeEnabled').checked, killed: $('nudgeKilled').checked, sites,
     idleMinutes: Number($('nudgeIdle').value), dailyCapPerSite: Number($('nudgeCap').value),
