@@ -233,7 +233,20 @@ export async function handleSpokeWakeEnvelope(storage, envelope, {
     if (answer.ok) {
       await recordNudge(storage, { site, tabId, mailbox: claims.seatId, cursor: claims.messageId, now });
       await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'sent', reason: 'spoke-wake-sent' });
-      return { ok: true, outcome: 'sent', tabId, site, correlationId: claims.correlationId, envelopeId: claims.envelopeId, messageRead: answer.messageRead === true };
+      // Browser tab submit NEVER proves Scribe read/reply state; Spoke must
+      // verify correlated Scribe receipts independently before ACKing relay.
+      return {
+        ok: true,
+        outcome: 'sent',
+        tabId,
+        site,
+        seatId: claims.seatId,
+        messageId: claims.messageId,
+        correlationId: claims.correlationId,
+        envelopeId: claims.envelopeId,
+        messageRead: false,
+        replySent: false,
+      };
     }
     if (answer.reason === 'busy' || answer.reason === 'browser-logged-out') {
       await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'deferred', reason: answer.reason });

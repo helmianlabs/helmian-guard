@@ -69,7 +69,11 @@ test('Guard extension verifies valid signed wake envelope and wakes opted-in tab
 
   assert.equal(res.ok, true);
   assert.equal(res.outcome, 'sent');
+  assert.equal(res.seatId, 'chatgpt');
+  assert.equal(res.messageId, 42);
   assert.equal(res.correlationId, 'corr_001');
+  assert.equal(res.messageRead, false, 'tab submit must never imply Scribe read state');
+  assert.equal(res.replySent, false, 'tab submit must never imply Scribe reply state');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].tabId, 7);
   assert.match(sent[0].msg.text, /^\[Helmian Guard, automatic\] You have unread Scribe mail/);
