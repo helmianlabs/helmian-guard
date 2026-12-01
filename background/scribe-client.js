@@ -41,7 +41,7 @@ export const MAILBOX_ALIASES = Object.freeze({
 const ALIAS = new Map();
 for (const [n, as] of Object.entries(MAILBOX_ALIASES)) { ALIAS.set(n, n); for (const a of as) ALIAS.set(a, n); }
 // Where the "nudge" sends you for each AI mailbox (open the AI so it runs check_inbox).
-export const MAILBOX_SITES = Object.freeze({ 'claude.ai': 'https://claude.ai/', chatgpt: 'https://chatgpt.com/', gemini: 'https://gemini.google.com/', grok: 'https://grok.com/' });
+export const MAILBOX_SITES = Object.freeze({ 'claude.ai': 'https://claude.ai/', chatgpt: 'https://chatgpt.com/', gemini: 'https://gemini.google.com/', grok: 'https://grok.com/', mistral: 'https://chat.mistral.ai/' });
 
 /** Same slug rule as PR #3 agentName(), then alias -> canonical. */
 export function mailboxName(raw) {

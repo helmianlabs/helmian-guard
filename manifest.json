@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Helmian Guard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Catches destructive commands, keeps secrets out of AI chats, flags evasive, leaky or harmful replies, and keeps a durable local log of every flag.",
   "permissions": [
     "storage",
@@ -22,7 +22,8 @@
         "https://claude.ai/*",
         "https://chatgpt.com/*",
         "https://gemini.google.com/*",
-        "https://grok.com/*"
+        "https://grok.com/*",
+        "https://chat.mistral.ai/*"
       ],
       "js": [
         "content/prompt-risk.js",
