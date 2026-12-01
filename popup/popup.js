@@ -244,13 +244,14 @@ async function refreshExecutiveSettings() {
 $('execSave').addEventListener('click', async () => {
   const url = $('execUrl').value.trim();
   const enabled = $('execEnabled').checked;
+  const permPromise = (enabled && url) ? requestOrigin(url) : Promise.resolve(true);
   const saved = await askWithPayload('helmion:executive-settings', {
     settings: { enabled, serverUrl: url, deviceToken: $('execToken').value || undefined },
   });
   if (!saved.ok) { $('execStatus').textContent = `Not saved: ${saved.error}`; return; }
   $('execToken').value = '';
   if (enabled && url) {
-    const granted = await requestOrigin(url);
+    const granted = await permPromise;
     if (!granted) { $('execStatus').textContent = 'Settings saved, but permission to reach that server was not granted.'; return; }
     const pair = await ask('helmion:executive-pair');
     if (!pair.ok) { $('execStatus').textContent = `Saved, but pairing failed: ${pair.error}`; return; }
@@ -666,14 +667,16 @@ function renderInbox(r) {
 }
 $('scribeSave').addEventListener('click', async () => {
   const url = $('scribeUrl').value.trim();
+  const enabled = $('scribeEnabled').checked;
+  const permPromise = (enabled && url) ? requestOrigin(url) : Promise.resolve(true);
   const saved = await askWithPayload('helmion:scribe-settings', { settings: {
-    enabled: $('scribeEnabled').checked, baseUrl: url, token: $('scribeToken').value || undefined,
+    enabled, baseUrl: url, token: $('scribeToken').value || undefined,
     mailboxes: $('scribeMailboxes').value, includeLegacy: $('scribeLegacy').checked, notify: $('scribeNotify').checked, showBadge: $('scribeBadge').checked, ...($('scribeUnreadPath') ? { unreadPath: $('scribeUnreadPath').value } : {}),
   } });
   $('scribeToken').value = '';
   if (!saved || !saved.ok) { $('scribeStatus').textContent = `Not saved: ${saved && saved.error}`; return; }
-  if ($('scribeEnabled').checked && url) {
-    const granted = await requestOrigin(url);
+  if (enabled && url) {
+    const granted = await permPromise;
     if (!granted) { $('scribeStatus').textContent = 'Settings saved, but permission to reach that URL was not granted.'; return; }
     if ($('scribeNotify').checked) await requestNotifications();
   }
@@ -702,8 +705,9 @@ function requestSignInPermissions(url) {
 $('scribeSignIn').addEventListener('click', async () => {
   const url = $('scribeUrl').value.trim();
   if (!url) { $('scribeAuth').textContent = 'Enter and save the Scribe URL first.'; return; }
-  await askWithPayload('helmion:scribe-settings', { settings: { baseUrl: url } });
-  const granted = await requestSignInPermissions(url);
+  const permPromise = requestSignInPermissions(url);
+  const savePromise = askWithPayload('helmion:scribe-settings', { settings: { baseUrl: url } });
+  const [granted] = await Promise.all([permPromise, savePromise]);
   if (!granted) { $('scribeAuth').textContent = 'Sign-in needs permission to reach Scribe and to open its sign-in window.'; return; }
   $('scribeAuth').textContent = 'Opening the Scribe sign-in window…';
   const r = await askWithPayload('helmion:scribe-signin', { action: 'signin' });
