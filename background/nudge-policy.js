@@ -31,6 +31,7 @@ export const NUDGE_SITES = Object.freeze({
   'claude.ai': 'claude.ai',
   'grok.com': 'grok',
   'gemini.google.com': 'gemini',
+  'chat.mistral.ai': 'mistral',
 });
 
 export function siteForHost(host) {

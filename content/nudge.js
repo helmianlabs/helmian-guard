@@ -41,6 +41,10 @@
       composer: ['rich-textarea .ql-editor[contenteditable="true"]', '.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
       send: ['button.send-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send" i]'],
     },
+    'chat.mistral.ai': {
+      composer: ['div.ProseMirror[contenteditable="true"]', 'textarea[placeholder*="Ask" i]', 'form textarea', 'div[role="textbox"][contenteditable="true"]'],
+      send: ['form button[type="submit"]', 'button[aria-label="Send message"]', 'button[aria-label*="Send" i]'],
+    },
   };
 
   var state = { lastUserInputAt: Date.now(), pending: null, busy: false };
