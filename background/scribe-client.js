@@ -111,7 +111,7 @@ export async function setScribeSettings(storage, patch = {}) {
     const tok = patch.token.trim();
     if (!TOKEN.test(tok)) throw new Error('That does not look like a Scribe mailbox token');
     next.token = tok;
-    st.tokenRejected = false; st.serverState = null;
+    st.tokenRejected = false; st.serverState = null; st.authError = null;
   }
   if (patch.mailboxes !== undefined) {
     const raw = Array.isArray(patch.mailboxes) ? patch.mailboxes : String(patch.mailboxes).split(',');
@@ -135,7 +135,7 @@ export async function setScribeSettings(storage, patch = {}) {
   }
   if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (patch.clearToken === true) next.token = '';
-  if (patch.clearRejected === true) { st.tokenRejected = false; st.serverState = null; }
+  if (patch.clearRejected === true) { st.tokenRejected = false; st.serverState = null; st.authError = null; }
   await storage.set(SCRIBE_SETTINGS_KEY, next);
   await writeState(storage, st);
   return getScribeSettings(storage);
@@ -200,8 +200,17 @@ async function pollBox(storage, s, st, name, { fetchImpl, now, rand, oauth }) {
     });
     if (legacy && j.legacy) { box.legacyAt = now; box.legacyCount = Math.max(0, Number(j.legacy.recent_count) || 0); }
     st.serverState = 'ok';
+    st.authError = null;
   } else if (r.status === 401 || r.status === 403) {
-    st.tokenRejected = true; st.serverState = 'reconnect';
+    const isScopeErr = r.status === 403 && r.json && r.json.error === 'insufficient_scope';
+    st.tokenRejected = true;
+    st.serverState = isScopeErr ? 'insufficient-scope' : 'reconnect';
+    st.authError = isScopeErr ? 'insufficient_scope' : (r.status === 403 ? 'forbidden' : 'unauthorized');
+    Object.assign(box, {
+      state: isScopeErr ? 'insufficient-scope' : 'unauthorized',
+      lastStatus: r.status,
+      lastError: st.authError,
+    });
   } else if (r.status === 503 && r.json && r.json.error === 'courier_not_installed') {
     Object.assign(box, { state: 'not-installed', nextAt: later(NOT_INSTALLED_S) }); st.serverState = 'not-installed';
   } else if (r.status === 404) {
@@ -225,7 +234,7 @@ async function pollBox(storage, s, st, name, { fetchImpl, now, rand, oauth }) {
  * One alarm tick. Polls each watched mailbox whose nextAt has passed.
  * Returns {skipped} or {unread, fresh:[{mailbox, items}], serverState}.
  */
-export async function pollScribe(storage, { fetchImpl, now = Date.now(), online = true, idle = false, force = false, rand = Math.random } = {}) {
+export async function pollScribe(storage, { fetchImpl, now = Date.now(), online = true, force = false, rand = Math.random } = {}) {
   const s = await readSettings(storage);
   const st = await readScribeState(storage);
   if (!s.enabled) return { skipped: 'not-enabled' };
@@ -234,7 +243,6 @@ export async function pollScribe(storage, { fetchImpl, now = Date.now(), online 
   if (!s.baseUrl || (!s.token && !useOAuth) || !s.mailboxes.length) return { skipped: 'not-configured' };
   if (st.tokenRejected) return { skipped: 'token-rejected' };
   if (!online) { st.offline = true; await writeState(storage, st); return { skipped: 'offline' }; }
-  if (idle && !force) return { skipped: 'idle' };
   st.offline = false;
   const day = utcDay(now);
   if (st.budgetDay !== day) { st.budgetDay = day; st.budgetUsed = 0; }
@@ -271,7 +279,12 @@ export async function inboxView(storage) {
   const s = await readSettings(storage);
   const st = await readScribeState(storage);
   return {
-    unread: st.unread || 0, offline: st.offline === true, serverState: st.tokenRejected ? 'reconnect' : (st.serverState || null),
+    unread: st.unread || 0,
+    offline: st.offline === true,
+    serverState: st.tokenRejected
+      ? (st.serverState === 'insufficient-scope' ? 'insufficient-scope' : 'reconnect')
+      : (st.serverState || null),
+    authError: st.authError || null,
     mailboxes: s.mailboxes.map((name) => {
       const b = st.boxes[name] || {};
       return { mailbox: name, state: b.state || 'waiting', unread: b.unread || 0, recent: (b.recent || []).slice(-5).reverse(),

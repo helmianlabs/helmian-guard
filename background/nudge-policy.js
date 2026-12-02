@@ -23,7 +23,8 @@ export const NUDGE_LOG_MAX = 500;
 export const TAB_COOLDOWN_MS = 10 * 60 * 1000;
 export const DEFAULT_IDLE_MIN = 3;
 export const DEFAULT_DAILY_CAP = 20;
-export const DOM_FAIL_PAUSE_MS = 6 * 60 * 60 * 1000; // a site whose DOM did not match is paused 6 h, not retried in a loop
+export const DOM_FAIL_PAUSE_MS = 60 * 60 * 1000; // max 1 h pause after repeated DOM misses
+export const DOM_FAIL_BACKOFF_MS = Object.freeze([2 * 60 * 1000, 10 * 60 * 1000, DOM_FAIL_PAUSE_MS]);
 
 /** Chat site -> default Scribe mailbox (contract mailbox table). */
 export const NUDGE_SITES = Object.freeze({
@@ -171,6 +172,7 @@ export async function readNudgeState(storage) {
     perSite: st.perSite && typeof st.perSite === 'object' ? st.perSite : {}, // site -> count today
     cursors: st.cursors && typeof st.cursors === 'object' ? st.cursors : {}, // mailbox -> highest id already nudged
     sitePausedUntil: st.sitePausedUntil && typeof st.sitePausedUntil === 'object' ? st.sitePausedUntil : {},
+    siteDomFailures: st.siteDomFailures && typeof st.siteDomFailures === 'object' ? st.siteDomFailures : {},
   };
 }
 
@@ -201,7 +203,7 @@ export function decideNudge({ settings, state, site, tabId, mailbox, items, now 
   return { ok: true, reason: 'due', cursor };
 }
 
-/** Record a SUCCESSFUL nudge: cooldown, daily count, cursor. */
+/** Record a SUCCESSFUL nudge: cooldown, daily count, cursor, and clear any site pause. */
 export async function recordNudge(storage, { site, tabId, mailbox, cursor, now }) {
   const st = await readNudgeState(storage);
   const day = utcDay(now);
@@ -209,15 +211,46 @@ export async function recordNudge(storage, { site, tabId, mailbox, cursor, now }
   st.perSite[site] = Number(st.perSite[site] || 0) + 1;
   st.tabs[String(tabId)] = now;
   st.cursors[mailbox] = Math.max(Number(st.cursors[mailbox] || 0), Number(cursor) || 0);
+  if (st.sitePausedUntil) delete st.sitePausedUntil[site];
+  if (st.siteDomFailures) delete st.siteDomFailures[site];
   await storage.set(NUDGE_STATE_KEY, st);
   return st;
 }
 
-/** A DOM mismatch pauses the site (fail closed, no retry loop). */
-export async function pauseSite(storage, site, now, ms = DOM_FAIL_PAUSE_MS) {
+/** A DOM mismatch pauses the site with progressive backoff (2m -> 10m -> 1h) instead of silent 6h bricking. */
+export async function pauseSite(storage, site, now, ms) {
   const st = await readNudgeState(storage);
-  st.sitePausedUntil[site] = now + ms;
+  const count = Number(st.siteDomFailures[site] || 0) + 1;
+  st.siteDomFailures[site] = count;
+  const waitMs = ms !== undefined ? ms : DOM_FAIL_BACKOFF_MS[Math.min(count - 1, DOM_FAIL_BACKOFF_MS.length - 1)];
+  st.sitePausedUntil[site] = now + waitMs;
   await storage.set(NUDGE_STATE_KEY, st);
+  return { site, count, pausedUntil: st.sitePausedUntil[site], waitMs };
+}
+
+/** Clear a site's DOM pause (or all site pauses when site is null/empty). */
+export async function clearSitePause(storage, site = null) {
+  const st = await readNudgeState(storage);
+  if (site) {
+    delete st.sitePausedUntil[site];
+    delete st.siteDomFailures[site];
+  } else {
+    st.sitePausedUntil = {};
+    st.siteDomFailures = {};
+  }
+  await storage.set(NUDGE_STATE_KEY, st);
+  return st;
+}
+
+/** Return active site pauses ({ [site]: { until, failures } }) for UI display. */
+export async function getPausedSites(storage, now = Date.now()) {
+  const st = await readNudgeState(storage);
+  const out = {};
+  for (const [site, until] of Object.entries(st.sitePausedUntil || {})) {
+    const u = Number(until) || 0;
+    if (u > now) out[site] = { until: u, failures: Number(st.siteDomFailures[site] || 1) };
+  }
+  return out;
 }
 
 /** Local log. Stores the decision, never letter content and never a token. */

@@ -175,7 +175,9 @@ export async function inboxStatusViaMcp(baseUrl, token, agent, sinceId, { fetchI
   const txt = Array.isArray(res.content) ? res.content.filter((c) => c && c.type === 'text').map((c) => c.text).join('') : '';
   if (res.isError) {
     if (/courier_not_installed|does not exist|42P01/i.test(txt)) return { status: 503, json: { error: 'courier_not_installed' } };
-    return { status: 400, json: { error: 'bad_request' } };
+    if (/not granted|memory\.write|memory\.read|unauthorized|forbidden|insufficient/i.test(txt)) return { status: 403, json: { error: 'insufficient_scope' } };
+    if (/pass a mailbox name|reserved for broadcasts|bad mailbox/i.test(txt)) return { status: 400, json: { error: 'bad_request' } };
+    return { status: 500, json: { error: 'mcp_tool_error' } };
   }
   const payload = res.structuredContent && typeof res.structuredContent === 'object' ? res.structuredContent : parseJson(txt);
   if (!payload || typeof payload !== 'object') return { status: 500, json: { error: 'unreadable' } };

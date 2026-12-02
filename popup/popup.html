@@ -144,7 +144,15 @@
     <label class="row">Daily cap per site <input id="nudgeCap" type="number" min="1" max="200" value="20"></label>
     <div class="row"><button id="nudgeSave" type="button">Save auto-nudge</button></div>
     <p id="nudgeStatus" class="muted" role="status"></p>
+    <ul id="nudgePaused" class="alerts" hidden></ul>
     <ul id="nudgeLog" class="alerts"></ul>
+    <h3>Event-driven Spoke Doorbell (Native Messaging)</h3>
+    <p class="muted">Zero-polling local bridge to your Spoke daemon over Chrome Native Messaging (zero open ports, zero idle model calls).</p>
+    <label class="row"><input id="spokeWakeEnabled" type="checkbox"> Enable instant Spoke doorbell wake</label>
+    <label class="row">Tenant ID <input id="spokeTenantId" type="text" autocomplete="off" placeholder="tenant-id"></label>
+    <label class="row">Device ID <input id="spokeDeviceId" type="text" autocomplete="off" placeholder="pc-troy"></label>
+    <div class="row"><button id="spokeWakeSave" type="button">Connect Spoke Doorbell</button></div>
+    <p id="spokeWakeStatus" class="muted" role="status"></p>
   </section>
 
   <p id="confirm" class="confirm" hidden>

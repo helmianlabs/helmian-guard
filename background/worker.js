@@ -56,10 +56,11 @@ import {
   pollPcApprovals,
 } from './pc-approvals-client.js';
 import {
-  getNudgeSettings, queuePending, readNudgeLog, runNudges, setNudgeSettings, noteTab, siteForHost,
+  clearSitePause, getNudgeSettings, getPausedSites, queuePending, readNudgeLog, runNudges, setNudgeSettings, noteTab, siteForHost,
 } from './nudge-policy.js';
 import {
-  connectSpokeNativeBridge,
+  createSpokeNativeBridgeManager,
+  fetchRelaySigningKey,
   getSpokeWakeSettings,
   handleSpokeWakeEnvelope,
   setSpokeWakeSettings,
@@ -286,16 +287,14 @@ async function notifyFresh(fresh) {
     } catch { /* notification is best effort */ }
   }
 }
-function idleState() {
-  return new Promise((resolve) => {
-    try { if (!chrome.idle) { resolve('active'); return; } chrome.idle.queryState(300, (st) => resolve(st || 'active')); }
-    catch { resolve('active'); }
-  });
-}
 export async function runScribePoll(opts = {}) {
+  if (!opts.force && spokeBridge.status().connected) {
+    return { skipped: 'event-driven-spoke-active' };
+  }
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-  const idle = (await idleState()) !== 'active';
-  const result = await pollScribe(ledger, { online, idle, ...opts });
+  // Doorbell must knock even when the OS/user is idle or away from keyboard;
+  // only the target AI tab itself checks whether the AI is streaming or user is typing.
+  const result = await pollScribe(ledger, { online, idle: false, ...opts });
   // 0.6.0: the badge and notices are off by default (Sam: no doorbell to click).
   // The poll only records state; the badge arbiter below paints, and it
   // honours the same showBadge switch when it reaches the mail tier.
@@ -595,8 +594,16 @@ if (chrome.notifications && chrome.notifications.onClicked) {
     try { chrome.notifications.clear(id); } catch { /* ignore */ }
   });
 }
-if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncPcApprovalsAlarm(); });
-if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncPcApprovalsAlarm(); });
+const spokeBridge = createSpokeNativeBridgeManager(ledger, { sendToTab });
+function syncSpokeBridge() {
+  spokeBridge.sync().catch((error) => console.warn('[Helmion Guard] spoke native bridge sync failed:', error && error.message));
+}
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncPcApprovalsAlarm(); syncSpokeBridge(); });
+if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncPcApprovalsAlarm(); syncSpokeBridge(); });
+if (chrome.permissions && chrome.permissions.onAdded) chrome.permissions.onAdded.addListener(() => { syncSpokeBridge(); });
+if (chrome.permissions && chrome.permissions.onRemoved) chrome.permissions.onRemoved.addListener(() => { syncSpokeBridge(); });
+// Reconnect event-driven Native Messaging bridge when MV3 service worker wakes.
+syncSpokeBridge();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   try {
@@ -855,8 +862,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (type === 'helmion:nudge-settings') {
       const payload = message.settings || {};
       const write = Object.keys(payload).length > 0;
-      (write ? setNudgeSettings(ledger, payload) : getNudgeSettings(ledger))
-        .then(async (settings) => sendResponse({ ok: true, settings, log: (await readNudgeLog(ledger)).slice(-20).reverse() }))
+      const run = async () => {
+        if (message.clearPause) {
+          await clearSitePause(ledger, message.clearPause === true ? null : String(message.clearPause));
+        }
+        const settings = write ? await setNudgeSettings(ledger, payload) : await getNudgeSettings(ledger);
+        const [log, pausedSites] = await Promise.all([
+          readNudgeLog(ledger),
+          getPausedSites(ledger),
+        ]);
+        return { settings, log: log.slice(-20).reverse(), pausedSites };
+      };
+      run()
+        .then(({ settings, log, pausedSites }) => sendResponse({ ok: true, settings, log, pausedSites }))
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }
@@ -864,13 +882,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (type === 'helmion:spoke-wake-settings') {
       const payload = message.settings || {};
       const write = Object.keys(payload).length > 0;
-      (write ? setSpokeWakeSettings(ledger, payload) : getSpokeWakeSettings(ledger))
-        .then(async (settings) => {
-          if (write && settings.enabled) {
-            try { connectSpokeNativeBridge(ledger, { sendToTab }); } catch {}
-          }
-          sendResponse({ ok: true, settings });
-        })
+      const run = async () => {
+        if (message.action === 'pin-relay-key') {
+          const relayBase = String(message.relayUrl || '').trim() || (await getScribeSettings(ledger)).baseUrl;
+          if (!relayBase) throw new Error('Enter a Scribe/Relay URL first');
+          const pinned = await fetchRelaySigningKey(relayBase);
+          const settings = await setSpokeWakeSettings(ledger, { ...payload, pinned });
+          const bridge = await spokeBridge.sync();
+          return { settings, bridge };
+        }
+        const settings = write ? await setSpokeWakeSettings(ledger, payload) : await getSpokeWakeSettings(ledger);
+        const bridge = await spokeBridge.sync();
+        return { settings, bridge };
+      };
+      run()
+        .then(({ settings, bridge }) => sendResponse({ ok: true, settings, bridge }))
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }
