@@ -652,6 +652,7 @@ function requestNotifications() {
 const SCRIBE_STATE_TEXT = {
   'not-installed': 'Mailbox not set up yet on the Scribe server. Guard will check again in 15 minutes.',
   'feature-off': 'Not deployed yet: the Scribe server answered 404 for the unread-mail address. Guard checks again in 15 minutes.',
+  'insufficient-scope': 'Scribe refused the mailbox check because the OAuth connection lacks the required read scope. Reconnect after updating Scribe Door.',
   reconnect: 'Scribe did not accept the token. Reconnect Scribe by pasting a new one.',
 };
 async function loadScribe() {
@@ -688,7 +689,15 @@ function renderInbox(r) {
   for (const m of r.mailboxes || []) {
     const li = document.createElement('li');
     const head = document.createElement('div');
-    const note = m.state === 'bad-name' ? ' (Scribe does not know this mailbox name)' : m.state === 'error' ? ' (last check failed, retrying)' : '';
+    const note = m.state === 'bad-name'
+      ? ' (Scribe does not know this mailbox name)'
+      : m.state === 'insufficient-scope'
+        ? ' (insufficient OAuth scope)'
+        : m.state === 'unauthorized'
+          ? ' (unauthorized — reconnect Scribe)'
+          : m.state === 'error'
+            ? ' (last check failed, retrying)'
+            : '';
     head.textContent = `${m.mailbox}: ${m.unread} unread${m.legacyCount != null ? ` · ${m.legacyCount} legacy` : ''}${note}`;
     li.append(head);
     for (const x of m.recent || []) {
@@ -769,6 +778,30 @@ function renderNudge(r) {
     if (el) el.checked = s.sites[site] === true;
   }
   $('nudgeIdle').value = s.idleMinutes; $('nudgeCap').value = s.dailyCapPerSite;
+  const pausedEl = $('nudgePaused');
+  if (pausedEl) {
+    pausedEl.textContent = '';
+    const entries = Object.entries(r.pausedSites || {});
+    pausedEl.hidden = entries.length === 0;
+    for (const [site, info] of entries) {
+      const li = document.createElement('li');
+      const untilText = info && info.until ? new Date(info.until).toLocaleTimeString() : 'later';
+      const misses = info && info.failures ? ` · ${info.failures} miss${info.failures === 1 ? '' : 'es'}` : '';
+      const span = document.createElement('span');
+      span.textContent = `${site} paused until ${untilText}${misses} `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Resume';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const res = await askWithPayload('helmion:nudge-settings', { clearPause: site, settings: {} });
+        renderNudge(res);
+        if (res && res.ok) $('nudgeStatus').textContent = `Resumed ${site}.`;
+      });
+      li.append(span, btn);
+      pausedEl.appendChild(li);
+    }
+  }
   const list = $('nudgeLog'); list.textContent = '';
   for (const row of r.log || []) {
     const li = document.createElement('li');
@@ -791,3 +824,51 @@ $('nudgeSave').addEventListener('click', async () => {
   if (r && r.ok) $('nudgeStatus').textContent = 'Saved.';
 });
 loadNudge();
+
+// ─── Event-driven Spoke Doorbell (Native Messaging) ────────────────────────
+function requestNativeMessagingPermission() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome.permissions || typeof chrome.permissions.request !== 'function') { resolve(false); return; }
+      const r = chrome.permissions.request({ permissions: ['nativeMessaging'] }, (g) => { void chrome.runtime.lastError; resolve(Boolean(g)); });
+      if (r && typeof r.then === 'function') r.then((g) => resolve(Boolean(g)), () => resolve(false));
+    } catch { resolve(false); }
+  });
+}
+function renderSpokeWake(r) {
+  if (!$('spokeWakeStatus')) return;
+  if (!r || !r.ok) { $('spokeWakeStatus').textContent = `Could not load: ${r && r.error}`; return; }
+  const s = r.settings || {};
+  const b = r.bridge || {};
+  $('spokeWakeEnabled').checked = s.enabled === true;
+  if (s.tenantId) $('spokeTenantId').value = s.tenantId;
+  if (s.deviceId) $('spokeDeviceId').value = s.deviceId;
+  const keyNote = s.pinned && s.pinned.keyId ? ` · key ${s.pinned.keyId}` : ' · no relay key pinned';
+  $('spokeWakeStatus').textContent = `Bridge: ${b.state || 'disabled'}${keyNote}${b.lastError ? ` (${b.lastError})` : ''}`;
+}
+async function loadSpokeWake() {
+  if (!$('spokeWakeStatus')) return;
+  renderSpokeWake(await askWithPayload('helmion:spoke-wake-settings', { settings: {} }));
+}
+if ($('spokeWakeSave')) {
+  $('spokeWakeSave').addEventListener('click', async () => {
+    const enabled = $('spokeWakeEnabled').checked;
+    const permPromise = enabled ? requestNativeMessagingPermission() : Promise.resolve(true);
+    const patch = {
+      enabled,
+      tenantId: $('spokeTenantId').value.trim(),
+      deviceId: $('spokeDeviceId').value.trim(),
+    };
+    const granted = await permPromise;
+    if (enabled && !granted) {
+      $('spokeWakeStatus').textContent = 'Native Messaging permission was not granted.';
+      return;
+    }
+    const relayUrl = $('scribeUrl') ? $('scribeUrl').value.trim() : '';
+    const r = enabled && relayUrl
+      ? await askWithPayload('helmion:spoke-wake-settings', { action: 'pin-relay-key', relayUrl, settings: patch })
+      : await askWithPayload('helmion:spoke-wake-settings', { settings: patch });
+    renderSpokeWake(r);
+  });
+  loadSpokeWake();
+}

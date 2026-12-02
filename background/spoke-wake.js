@@ -260,18 +260,43 @@ export async function handleSpokeWakeEnvelope(storage, envelope, {
 }
 
 /**
+ * Fetch and validate the relay's public Ed25519 key from GET {baseUrl}/wake/v1/keys
+ * over HTTPS (or localhost for local test). Used for explicit pinning on setup.
+ */
+export async function fetchRelaySigningKey(baseUrl, { fetchImpl = fetch } = {}) {
+  const url = new URL(`${String(baseUrl || '').trim().replace(/\/+$/, '')}/wake/v1/keys`);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost'))) {
+    throw new Error('Relay URL must use https://');
+  }
+  const res = await fetchImpl(url.toString(), { method: 'GET', headers: { accept: 'application/json' }, credentials: 'omit', cache: 'no-store' });
+  if (!res.ok) throw new Error(`Relay key lookup failed (HTTP ${res.status})`);
+  const data = await res.json();
+  if (!data || typeof data.keyId !== 'string' || !data.publicKeyJwk || data.publicKeyJwk.kty !== 'OKP' || data.publicKeyJwk.crv !== 'Ed25519' || typeof data.publicKeyJwk.x !== 'string') {
+    throw new Error('Relay returned an invalid Ed25519 key document');
+  }
+  return {
+    keyId: data.keyId,
+    publicKeyJwk: { kty: 'OKP', crv: 'Ed25519', x: data.publicKeyJwk.x },
+  };
+}
+
+/**
  * Connect to local Spoke via Chrome Native Messaging (zero TCP ports).
  * Only connects when nativeMessaging optional permission is explicitly granted.
  */
 export function connectSpokeNativeBridge(storage, {
   hostName = SPOKE_NATIVE_HOST,
   sendToTab,
+  connectNative = null,
   onDisconnect = () => {},
 } = {}) {
-  if (!chrome.runtime || typeof chrome.runtime.connectNative !== 'function') {
-    return null;
-  }
-  const port = chrome.runtime.connectNative(hostName);
+  const opener = typeof connectNative === 'function'
+    ? connectNative
+    : (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.connectNative === 'function'
+      ? (name) => chrome.runtime.connectNative(name)
+      : null);
+  if (!opener) return null;
+  const port = opener(hostName);
   port.onMessage.addListener((msg) => {
     if (!msg || msg.type !== 'helmian:spoke-wake' || !msg.envelope) return;
     handleSpokeWakeEnvelope(storage, msg.envelope, { sendToTab }).then((receipt) => {
@@ -279,8 +304,128 @@ export function connectSpokeNativeBridge(storage, {
     });
   });
   port.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError;
+    if (typeof chrome !== 'undefined' && chrome.runtime) void chrome.runtime.lastError;
     onDisconnect();
   });
   return port;
+}
+
+function defaultHasNativeMessagingPermission() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.permissions || typeof chrome.permissions.contains !== 'function') {
+        resolve(false);
+        return;
+      }
+      const r = chrome.permissions.contains({ permissions: ['nativeMessaging'] }, (ok) => {
+        if (chrome.runtime) void chrome.runtime.lastError;
+        resolve(Boolean(ok));
+      });
+      if (r && typeof r.then === 'function') r.then((ok) => resolve(Boolean(ok)), () => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Single-instance MV3 Native Messaging bridge manager.
+ * - Connects automatically on service worker start / settings enable when
+ *   `nativeMessaging` optional permission is granted.
+ * - Zero model polling: sits completely idle until Spoke pushes a signed
+ *   `helmian:spoke-wake` envelope over the local Named Pipe / Native Host.
+ * - Exponential backoff reconnect on disconnect; clean disconnect when disabled.
+ */
+export function createSpokeNativeBridgeManager(storage, {
+  hostName = SPOKE_NATIVE_HOST,
+  sendToTab,
+  hasPermission = defaultHasNativeMessagingPermission,
+  connectNative = null,
+  minBackoffMs = 2_000,
+  maxBackoffMs = 60_000,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  let port = null;
+  let state = 'disabled'; // disabled | permission-missing | connected | disconnected
+  let lastError = '';
+  let backoffMs = minBackoffMs;
+  let reconnectTimer = null;
+
+  function clearReconnect() {
+    if (reconnectTimer) {
+      clearTimer(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function disconnect(nextState = 'disabled') {
+    clearReconnect();
+    const cur = port;
+    port = null;
+    state = nextState;
+    if (cur && typeof cur.disconnect === 'function') {
+      try { cur.disconnect(); } catch {}
+    }
+  }
+
+  async function sync() {
+    const cfg = await getSpokeWakeSettings(storage);
+    if (!cfg.enabled) {
+      lastError = '';
+      disconnect('disabled');
+      return status();
+    }
+    const granted = await Promise.resolve(hasPermission());
+    if (!granted) {
+      lastError = 'nativeMessaging permission not granted';
+      disconnect('permission-missing');
+      return status();
+    }
+    if (port) {
+      state = 'connected';
+      return status();
+    }
+    clearReconnect();
+    try {
+      const opened = connectSpokeNativeBridge(storage, {
+        hostName,
+        sendToTab,
+        connectNative,
+        onDisconnect: () => {
+          if (port !== opened) return;
+          port = null;
+          state = 'disconnected';
+          const wait = backoffMs;
+          backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+          clearReconnect();
+          reconnectTimer = setTimer(() => {
+            reconnectTimer = null;
+            sync().catch(() => {});
+          }, wait);
+        },
+      });
+      if (!opened) {
+        state = 'disconnected';
+        lastError = 'connectNative unavailable';
+        return status();
+      }
+      port = opened;
+      state = 'connected';
+      lastError = '';
+      backoffMs = minBackoffMs;
+      return status();
+    } catch (err) {
+      port = null;
+      state = 'disconnected';
+      lastError = err?.message || String(err);
+      return status();
+    }
+  }
+
+  function status() {
+    return { state, connected: state === 'connected' && Boolean(port), hostName, lastError };
+  }
+
+  return { sync, disconnect, status };
 }

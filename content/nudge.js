@@ -30,20 +30,20 @@
       send: ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="Send prompt"]', 'button[aria-label*="Send" i]'],
     },
     'claude.ai': {
-      composer: ['div.ProseMirror[contenteditable="true"]', '[data-testid="chat-input"][contenteditable="true"]', 'fieldset [contenteditable="true"]'],
-      send: ['button[aria-label="Send message"]', 'button[aria-label*="Send" i]'],
+      composer: ['div.ProseMirror[contenteditable="true"]', '[data-testid="chat-input"][contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]', 'fieldset [contenteditable="true"]'],
+      send: ['button[aria-label="Send message"]', 'button[aria-label="Send Message"]', 'button[data-testid="send-button"]', 'button[aria-label*="Send" i]'],
     },
     'grok.com': {
-      composer: ['form textarea', 'div.ProseMirror[contenteditable="true"]', 'form [contenteditable="true"]'],
-      send: ['form button[type="submit"]', 'button[aria-label="Submit"]', 'button[aria-label*="Send" i]'],
+      composer: ['form textarea', 'textarea[aria-label]', 'div.ProseMirror[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]', 'form [contenteditable="true"]', 'textarea'],
+      send: ['button[aria-label="Submit"]', 'button[aria-label="Send message"]', 'form button[type="submit"]', 'button[aria-label*="Send" i]', 'button[type="submit"]'],
     },
     'gemini.google.com': {
       composer: ['rich-textarea .ql-editor[contenteditable="true"]', '.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
-      send: ['button.send-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send" i]'],
+      send: ['button.send-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send" i]', 'button[mattooltip*="Send" i]'],
     },
     'chat.mistral.ai': {
       composer: ['div.ProseMirror[contenteditable="true"]', 'textarea[placeholder*="Ask" i]', 'form textarea', 'div[role="textbox"][contenteditable="true"]'],
-      send: ['form button[type="submit"]', 'button[aria-label="Send message"]', 'button[aria-label*="Send" i]'],
+      send: ['button[aria-label="Send message"]', 'form button[type="submit"]', 'button[aria-label*="Send" i]', 'button[type="submit"]'],
     },
   };
 
@@ -59,6 +59,12 @@
     if (!el) return false;
     if (el.getAttribute && (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('disabled') !== null)) return false;
     if (el.hidden) return false;
+    try {
+      if (typeof root.getComputedStyle === 'function') {
+        var cs = root.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      }
+    } catch (e) { /* mock DOM without CSSOM */ }
     return true;
   }
   function first(doc, selectors) {
@@ -110,6 +116,9 @@
   function setNativeValue(el, value) {
     var proto = Object.getPrototypeOf(el);
     var d = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+    if ((!d || typeof d.set !== 'function') && typeof root.HTMLTextAreaElement === 'function' && el.tagName === 'TEXTAREA') {
+      d = Object.getOwnPropertyDescriptor(root.HTMLTextAreaElement.prototype, 'value');
+    }
     if (d && typeof d.set === 'function') d.set.call(el, value); else el.value = value;
   }
   function fire(el, type, init) {
@@ -135,9 +144,9 @@
       if (sel && typeof sel.selectAllChildren === 'function') sel.selectAllChildren(composer);
       if (typeof doc.execCommand === 'function') done = doc.execCommand('insertText', false, value);
     } catch (e) { done = false; }
-    if (!done) {
+    if (!done || norm(text(composer)) !== norm(value)) {
       fire(composer, 'beforeinput', { inputType: 'insertText', data: value });
-      if (!norm(text(composer))) composer.textContent = value;
+      if (norm(text(composer)) !== norm(value)) composer.textContent = value;
       fire(composer, 'input', { inputType: 'insertText', data: value });
     }
   }
