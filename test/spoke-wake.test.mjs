@@ -76,7 +76,7 @@ test('Guard extension verifies valid signed wake envelope and wakes opted-in tab
   assert.equal(res.replySent, false, 'tab submit must never imply Scribe reply state');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].tabId, 7);
-  assert.match(sent[0].msg.text, /^\[Helmian Guard, automatic\] You have unread Scribe mail/);
+  assert.equal(sent[0].msg.text, 'You have mail in Scribe.');
 
   // Replaying same envelope is rejected
   const replay = await handleSpokeWakeEnvelope(storage, env, {

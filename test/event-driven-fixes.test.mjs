@@ -11,12 +11,14 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { memoryStorage } from '../background/ledger.js';
 import { inboxStatusViaMcp, SCRIBE_OAUTH_KEY } from '../background/scribe-auth.js';
-import { inboxView, pollScribe, readScribeState, setScribeSettings } from '../background/scribe-client.js';
+import { getScribeSettings, inboxView, pollScribe, readScribeState, setScribeSettings } from '../background/scribe-client.js';
 import {
   clearSitePause,
   DOM_FAIL_BACKOFF_MS,
   getPausedSites,
+  isNudgeText,
   noteTab,
+  nudgeText,
   pauseSite,
   recordNudge,
   setNudgeSettings,
@@ -272,7 +274,7 @@ test('Recipient isolation, message-id dedupe, and idle zero model/tab calls over
   assert.equal(r1.ok, true);
   assert.equal(tabCalls.length, 1);
   assert.equal(tabCalls[0].tabId, 20);
-  assert.match(tabCalls[0].msg.text, /check_inbox as "claude\.ai"/);
+  assert.equal(tabCalls[0].msg.text, 'You have mail in Scribe.');
 
   // 3. Exact replay -> rejected, 0 extra tab calls
   const rReplay = await handleSpokeWakeEnvelope(storage, env1, {
@@ -381,4 +383,24 @@ test('content/nudge.js defines all 5 AI site adapters and InputEvent/value fallb
     assert.ok(api.ADAPTERS[site].send.length > 0);
   }
   assert.match(src, /if \(!done \|\| norm\(text\(composer\)\) !== norm\(value\)\)/);
+});
+
+test('minimal door-knock draft: nudgeText is strictly "You have mail in Scribe." and notify is false by default', async () => {
+  assert.equal(nudgeText('claude.ai'), 'You have mail in Scribe.');
+  assert.equal(nudgeText('chatgpt'), 'You have mail in Scribe.');
+  assert.throws(() => nudgeText(''), /invalid mailbox name/);
+  assert.throws(() => nudgeText('bad mailbox!'), /invalid mailbox name/);
+
+  assert.equal(isNudgeText('You have mail in Scribe.'), true);
+  assert.equal(isNudgeText('You have mail in Scribe. From Troy: hello'), false);
+  assert.equal(isNudgeText('[Helmian Guard, automatic] You have unread Scribe mail.'), false);
+  assert.equal(isNudgeText(''), false);
+
+  const src = await readFile(path.join(ROOT, 'content', 'nudge.js'), 'utf8');
+  const fn = new Function('globalThis', `${src}\nreturn globalThis.HelmionNudge;`);
+  const api = fn({ __helmionNudgeNoAutoInstall: true });
+  assert.equal(api.PREFIX, 'You have mail in Scribe.');
+
+  const defaults = await getScribeSettings(memoryStorage());
+  assert.equal(defaults.notify, false);
 });

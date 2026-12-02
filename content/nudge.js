@@ -17,7 +17,7 @@
 (function attachHelmionNudge(root) {
   'use strict';
 
-  var PREFIX = '[Helmian Guard, automatic] You have unread Scribe mail.';
+  var PREFIX = 'You have mail in Scribe.';
   var MAX_LEN = 700;
   var CONFIRM_MS = 2000;
 
@@ -168,7 +168,7 @@
    */
   async function tryNudge(doc, msg) {
     var value = String((msg && msg.text) || '');
-    if (value.indexOf(PREFIX) !== 0 || value.length > MAX_LEN || /[\r\n]/.test(value)) return { ok: false, reason: 'refused', detail: 'not a Guard nudge' };
+    if (value !== PREFIX || value.length > MAX_LEN || /[\r\n]/.test(value)) return { ok: false, reason: 'refused', detail: 'not a Guard nudge' };
     var p = probe(doc, msg);
     if (!p.ok) return p;
     state.busy = true;
