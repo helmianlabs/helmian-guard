@@ -34,7 +34,9 @@ import {
   isConfigured as scribeConfigured,
   noticeText,
   pollScribe,
+  readScribeState,
   setScribeSettings,
+  unreadByBox,
 } from './scribe-client.js';
 import { getAuth as getScribeAuth, signIn as scribeSignIn, signOut as scribeSignOut } from './scribe-auth.js';
 import {
@@ -288,9 +290,9 @@ async function notifyFresh(fresh) {
   }
 }
 export async function runScribePoll(opts = {}) {
-  if (!opts.force && spokeBridge.status().connected) {
-    return { skipped: 'event-driven-spoke-active' };
-  }
+  // Original design: Guard itself polls Scribe and knocks. A connected Spoke
+  // bridge never turns this poll off (it used to, and with no wake arriving
+  // over the bridge no knock was ever typed).
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
   // Doorbell must knock even when the OS/user is idle or away from keyboard;
   // only the target AI tab itself checks whether the AI is streaming or user is typing.
@@ -551,7 +553,9 @@ function sendToTab(tabId, message) {
 }
 export async function runAutoNudge(result = {}, { now = Date.now() } = {}) {
   for (const { mailbox, items } of (result && result.mail) || []) await queuePending(ledger, mailbox, items, now);
-  return runNudges(ledger, { sendToTab, now });
+  // 0.6.8: always pass the last known unread counts, so letters that stay unread get re-nudged.
+  const unread = (result && result.boxes) || unreadByBox(await readScribeState(ledger));
+  return runNudges(ledger, { sendToTab, now, unread });
 }
 function identityApi() {
   const b = globalThis.browser && globalThis.browser.identity;

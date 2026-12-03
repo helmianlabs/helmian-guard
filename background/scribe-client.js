@@ -135,7 +135,17 @@ export async function setScribeSettings(storage, patch = {}) {
   }
   if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (patch.clearToken === true) next.token = '';
-  if (patch.clearRejected === true) { st.tokenRejected = false; st.serverState = null; st.authError = null; }
+  if (patch.clearRejected === true) {
+    st.tokenRejected = false; st.serverState = null; st.authError = null;
+    // A fresh sign-in re-checks every watched mailbox. Before the door listed
+    // inbox_status as a memory.read tool (scribe 9dd91b4, Dec 1 2026) its scope
+    // error came back as a 400 here, which parked every mailbox as 'bad-name'
+    // with nextAt = Infinity, so polling (and every knock) stopped for good,
+    // even after the door was fixed and Scribe was signed in again. Cursors stay.
+    for (const b of Object.values(st.boxes)) {
+      if (b && typeof b === 'object') { delete b.state; delete b.nextAt; delete b.lastStatus; delete b.lastError; b.errors = 0; }
+    }
+  }
   await storage.set(SCRIBE_SETTINGS_KEY, next);
   await writeState(storage, st);
   return getScribeSettings(storage);
@@ -271,7 +281,14 @@ export async function pollScribe(storage, { fetchImpl, now = Date.now(), online 
   if (!polled) return { skipped: st.budgetSpent && st.budgetUsed >= s.dailyBudget ? 'budget-spent' : 'not-due', unread };
   // `mail` is every fresh item (ids, from, subject only) for the auto-nudge policy;
   // `fresh` is only for notices, which are off by default.
-  return { unread, fresh: s.notify ? fresh : [], mail: fresh, showBadge: s.showBadge, serverState: st.serverState };
+  return { unread, fresh: s.notify ? fresh : [], mail: fresh, boxes: unreadByBox(st), showBadge: s.showBadge, serverState: st.serverState };
+}
+
+/** mailbox -> {count, newestId} for boxes the server answered for (state ok). */
+export function unreadByBox(st) {
+  const out = {};
+  for (const [name, b] of Object.entries((st && st.boxes) || {})) if (b && b.state === 'ok') out[name] = { count: Math.max(0, Number(b.unread) || 0), newestId: b.newestId == null ? null : Number(b.newestId) };
+  return out;
 }
 
 /** Popup view of the inbox: counts and subjects only. */

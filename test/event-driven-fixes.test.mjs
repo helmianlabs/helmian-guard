@@ -14,7 +14,7 @@ import { inboxStatusViaMcp, SCRIBE_OAUTH_KEY } from '../background/scribe-auth.j
 import { inboxView, pollScribe, readScribeState, setScribeSettings } from '../background/scribe-client.js';
 import {
   clearSitePause,
-  DOM_FAIL_BACKOFF_MS,
+  DOM_FAIL_PAUSE_MS,
   getPausedSites,
   noteTab,
   pauseSite,
@@ -334,21 +334,18 @@ test('OS-idle Catch-22: pollScribe never skips when user is away/idle', async ()
   assert.equal(res.mail[0].items[0].id, 99);
 });
 
-test('Progressive pauseSite backoff (2m -> 10m -> 1h), clearSitePause, and popup resume UI', async () => {
+test('Original 6 h DOM-mismatch pause, clearSitePause, and popup resume UI', async () => {
   const storage = memoryStorage();
   const now = Date.UTC(2026, 11, 2, 10, 0, 0);
 
+  assert.equal(DOM_FAIL_PAUSE_MS, 6 * 60 * 60 * 1000);
   const p1 = await pauseSite(storage, 'chatgpt.com', now);
   assert.equal(p1.count, 1);
-  assert.equal(p1.waitMs, DOM_FAIL_BACKOFF_MS[0]);
-
-  const p2 = await pauseSite(storage, 'chatgpt.com', now + 1000);
-  assert.equal(p2.count, 2);
-  assert.equal(p2.waitMs, DOM_FAIL_BACKOFF_MS[1]);
-
+  assert.equal(p1.waitMs, DOM_FAIL_PAUSE_MS);
+  await pauseSite(storage, 'chatgpt.com', now + 1000);
   const p3 = await pauseSite(storage, 'chatgpt.com', now + 2000);
   assert.equal(p3.count, 3);
-  assert.equal(p3.waitMs, DOM_FAIL_BACKOFF_MS[2]);
+  assert.equal(p3.waitMs, DOM_FAIL_PAUSE_MS);
 
   const active = await getPausedSites(storage, now + 3000);
   assert.ok(active['chatgpt.com']);
@@ -370,7 +367,7 @@ test('Progressive pauseSite backoff (2m -> 10m -> 1h), clearSitePause, and popup
   assert.match(popupJs, /clearPause/);
 });
 
-test('content/nudge.js defines all 5 AI site adapters and InputEvent/value fallback', async () => {
+test('content/nudge.js defines all 5 AI site adapters and the original 0.6.8 waits and chat-page checks', async () => {
   const src = await readFile(path.join(ROOT, 'content', 'nudge.js'), 'utf8');
   const fn = new Function('globalThis', `${src}\nreturn globalThis.HelmionNudge;`);
   const g = { __helmionNudgeNoAutoInstall: true };
@@ -380,5 +377,10 @@ test('content/nudge.js defines all 5 AI site adapters and InputEvent/value fallb
     assert.ok(api.ADAPTERS[site].composer.length > 0);
     assert.ok(api.ADAPTERS[site].send.length > 0);
   }
-  assert.match(src, /if \(!done \|\| norm\(text\(composer\)\) !== norm\(value\)\)/);
+  // Original 0.6.8 page side: wait for slow editors (1.5 s) and for Send to enable (2 s),
+  // exact host + chat path only (CHAT_PAGES), Grok needs the real composer signature.
+  assert.match(src, /acceptWaitMs/);
+  assert.match(src, /sendWaitMs/);
+  assert.ok(api.CHAT_PAGES['chat.mistral.ai'].paths.some((p) => new RegExp(p).test('/work')));
+  assert.ok(api.ADAPTERS['grok.com'].signature);
 });
