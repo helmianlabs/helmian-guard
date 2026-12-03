@@ -1,7 +1,7 @@
 # Helmian Guard Browser Extension 🛡️
 
 > **Universal Browser Extension for In-Line AI Defense & Provenance Inspection**  
-> Extension Manifest: **v1.1.0** · Package: **v1.1.0** · **281 / 281 Tests Passing**  
+> Extension Manifest: **v1.2.0** · Package: **v1.2.0** · **313 / 313 Tests Passing**  
 > Licensed under the [Business Source License 1.1](LICENSE) · Free for personal use and internal self-hosting · Converts to **MPL-2.0** on **November 30, 2030**.
 
 Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly in-line between the user and frontier AI web apps (ChatGPT, Claude, Gemini, Grok), intercepting prompt injection payloads, redacting private keys before submission, blocking destructive terminal execution, and displaying verified evidence badges on search results.
@@ -27,6 +27,20 @@ Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly
 - **Destructive Execution Barrier:** Blocks dangerous terminal/shell execution (`rm -rf`, `DROP TABLE`, `git push --force`).
 - **Live Unsourced Claim Detection:** Flags hallucinated or ungrounded assertions in real-time model streaming responses.
 - **PC Approvals Doorbell:** Direct desktop doorbell window for approving or denying privileged agent actions.
+- **Browser control for Helmian Hands (1.2.0, off by default):** lets the Hands spoke on your PC drive this signed-in browser for your AI helpers. See [Browser control](#-browser-control-helmian-hands) below.
+
+---
+
+## 🖱️ Browser control (Helmian Hands)
+
+Guard 1.2.0 adds a separate channel, next to the AutoNudge doorbell and independent of it, that lets the Helmian Hands spoke on your PC use this browser through the Hands `browser_*` tools.
+
+- **Off by default.** Turn it on in the popup under *Browser control*, then add each site the AIs may use (Chrome asks for that site's permission when you add it). Every other site is invisible to it: `browser_tabs` only names tabs on allowed sites.
+- **Reading needs no click:** list tabs, read a page (visible text, an interactive-element tree with selectors, or matching elements), wait for an element, picture the visible tab.
+- **Changing needs your Allow:** focus a tab, navigate, click and type each go through an Executive Guard approval first. The spoke re-verifies the signed approval and Guard refuses a changing command that arrives without one, or whose tab has moved to a different site than the card showed.
+- **Nothing posts without the text on the card:** a click on anything that looks like Post/Reply/Send/Submit/Publish is refused unless the call carries `postText`, and if the page's text fields hold anything, one of them must be exactly that text.
+- **Never:** password, one-time-code or payment field values (not read, not typed into), cookies (no cookies permission), or credential-shaped text in anything returned (scrubbed).
+- **Wiring:** native messaging host `com.helmian.browser` (installed with the Helmian spoke), message types `helmian:browser-command` / `helmian:browser-result`. Code: `background/browser-control.js`, `content/browser-page.js` (injected only on demand), `popup/browser-control-panel.js`.
 
 ---
 
