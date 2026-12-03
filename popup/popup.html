@@ -155,6 +155,18 @@
     <p id="spokeWakeStatus" class="muted" role="status"></p>
   </section>
 
+  <section id="browserControl" aria-live="polite">
+    <h2>Browser control (for your AI helpers)</h2>
+    <p class="muted">Lets your AIs, through Helmian Hands on this PC, read pages and work sites you list here, in this signed-in browser. Off by default. Reading needs no click; every click, typing, tab switch or page change waits for your Allow in the approval window, and anything that posts shows the site and the exact text first. Guard never reads or types passwords, codes or card numbers, and never touches cookies.</p>
+    <label class="row"><input id="bcEnabled" type="checkbox"> Turn on browser control</label>
+    <div class="row">
+      <input id="bcHost" type="text" autocomplete="off" spellcheck="false" placeholder="Add a site, e.g. x.com">
+      <button id="bcAdd" type="button">Allow site</button>
+    </div>
+    <ul id="bcHosts" class="alerts"></ul>
+    <p id="bcStatus" class="muted" role="status"></p>
+  </section>
+
   <p id="confirm" class="confirm" hidden>
     This deletes every logged flag on this machine and cannot be undone.
     <button id="confirmClear" type="button" class="danger-btn">Yes, delete them</button>
@@ -175,5 +187,6 @@
   </footer>
 
   <script src="popup.js"></script>
+  <script src="browser-control-panel.js"></script>
 </body>
 </html>

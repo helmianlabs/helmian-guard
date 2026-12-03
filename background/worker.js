@@ -69,6 +69,11 @@ import {
 } from './spoke-wake.js';
 import { scanProse, scanProseProvenance } from './claims.js';
 import {
+  createBrowserControlBridge,
+  getBrowserSettings,
+  setBrowserSettings,
+} from './browser-control.js';
+import {
   getUploadSettings,
   setUploadSettings,
   uploadNewFindings,
@@ -216,6 +221,7 @@ const PRIVILEGED_TYPES = new Set([
   'helmion:scribe-signin',
   'helmion:nudge-settings',
   'helmion:spoke-wake-settings',
+  'helmion:browser-control-settings',
   'helmion:approvals-view',
   'helmion:approvals-signin',
   'helmion:approvals-decide',
@@ -609,6 +615,18 @@ if (chrome.permissions && chrome.permissions.onRemoved) chrome.permissions.onRem
 // Reconnect event-driven Native Messaging bridge when MV3 service worker wakes.
 syncSpokeBridge();
 
+// Browser control (Hands browser_* tools): its own native host and settings,
+// separate from the AutoNudge doorbell above. Off until the user turns it on.
+const browserBridge = createBrowserControlBridge(ledger, { version: extensionVersion() });
+function syncBrowserBridge() {
+  browserBridge.sync().catch((error) => console.warn('[Helmion Guard] browser control bridge sync failed:', error && error.message));
+}
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(syncBrowserBridge);
+if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(syncBrowserBridge);
+if (chrome.permissions && chrome.permissions.onAdded) chrome.permissions.onAdded.addListener(syncBrowserBridge);
+if (chrome.permissions && chrome.permissions.onRemoved) chrome.permissions.onRemoved.addListener(syncBrowserBridge);
+syncBrowserBridge();
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   try {
     const type = message && message.type;
@@ -993,6 +1011,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .then((opened) => sendResponse(opened
           ? { ok: true, opened: true }
           : { ok: false, error: 'The approvals window could not be opened.' }))
+        .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+      return true;
+    }
+
+    if (type === 'helmion:browser-control-settings') {
+      const patch = message.settings || {};
+      const run = async () => {
+        const settings = Object.keys(patch).length ? await setBrowserSettings(ledger, patch) : await getBrowserSettings(ledger);
+        const bridge = await browserBridge.sync();
+        return { settings, bridge };
+      };
+      run()
+        .then(({ settings, bridge }) => sendResponse({ ok: true, settings, bridge }))
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }

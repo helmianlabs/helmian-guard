@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Helmian Guard",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Catches destructive commands, keeps secrets out of AI chats, flags evasive, leaky or harmful replies, and keeps a durable local log of every flag.",
   "permissions": [
     "storage",
@@ -53,6 +53,7 @@
   ],
   "optional_permissions": [
     "notifications",
-    "nativeMessaging"
+    "nativeMessaging",
+    "scripting"
   ]
 }

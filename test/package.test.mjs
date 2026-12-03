@@ -114,7 +114,11 @@ test('it asks for exactly the permissions 0.7.0 declares, and the list cannot qu
   // Optional permissions are not granted at install; the extension must ask
   // for them at the moment the feature is used (notifications for fresh-mail
   // alerts; nativeMessaging for commercial Spoke zero-TCP-port local IPC).
-  assert.deepEqual(manifest.optional_permissions, ['notifications', 'nativeMessaging']);
+  // scripting (1.2.0, browser control for the Hands browser_* tools) is
+  // optional on purpose: asked for only when the user turns Browser control
+  // on in the popup, and it only reaches hosts the user then adds one by one
+  // (each one its own Chrome host-permission prompt).
+  assert.deepEqual(manifest.optional_permissions, ['notifications', 'nativeMessaging', 'scripting']);
   // Host permissions: the findings upload's helmian.cloud, plus
   // door.helmian.cloud, Helmian's own door, which the Helmian approvals
   // client talks to. Pinned to exactly these two hosts.
@@ -173,7 +177,7 @@ test('page health UI is bounded and internal diagnostics are not user-facing', a
 });
 
 test('it runs on the five supported AI web sites (including Mistral), still not on every site', () => {
-  assert.equal(manifest.version, '1.1.0');
+  assert.equal(manifest.version, '1.2.0');
   assert.deepEqual(manifest.content_scripts[0].matches, [
     'https://claude.ai/*',
     'https://chatgpt.com/*',
@@ -232,8 +236,17 @@ function isShippedFile(file) {
 // helmian.cloud, whose host permission the manifest already grants, and it
 // lives in the background worker like the other six. That is the review
 // this list exists to force, recorded where the next addition will look.
+//
+// The ninth entry, background/browser-control.js (Guard 1.2.0, browser
+// control for the Hands browser_* tools), was reviewed in the same change as
+// the module: it makes NO network request. It is listed only because it opens
+// a second Chrome Native Messaging port (connectNative) to the local
+// "com.helmian.browser" host, the Hands spoke's pipe on this PC, separate
+// from AutoNudge's com.helmian.spoke. It only connects after the user turns
+// Browser control on and grants nativeMessaging, and only answers commands.
 const NETWORK_ALLOWLIST = [
   'background/approvals-client.js',
+  'background/browser-control.js',
   'background/executive.js',
   'background/flags-client.js',
   'background/pc-approvals-client.js',
@@ -270,9 +283,10 @@ test('nothing outside the seven background client modules calls out to the netwo
   }
 });
 
-test('the network allowlist holds exactly the eight background client modules', async () => {
+test('the network allowlist holds exactly the nine background client modules', async () => {
   assert.deepEqual(NETWORK_ALLOWLIST, [
     'background/approvals-client.js',
+    'background/browser-control.js',
     'background/executive.js',
     'background/flags-client.js',
     'background/pc-approvals-client.js',

@@ -1,0 +1,105 @@
+// Popup panel for Guard browser control (the Hands browser_* tools).
+// Classic script, loaded after popup.js. It only changes settings through the
+// worker (helmion:browser-control-settings, popup-only) and asks Chrome for
+// permissions at the moment the user clicks, which Chrome requires.
+(function browserControlPanel() {
+  'use strict';
+  var enabledBox = document.getElementById('bcEnabled');
+  var hostInput = document.getElementById('bcHost');
+  var addBtn = document.getElementById('bcAdd');
+  var list = document.getElementById('bcHosts');
+  var statusEl = document.getElementById('bcStatus');
+  if (!enabledBox || !addBtn || !list) return;
+
+  function send(settings) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.runtime.sendMessage({ type: 'helmion:browser-control-settings', settings: settings || {} }, function (res) {
+          void chrome.runtime.lastError;
+          resolve(res || { ok: false, error: 'no answer from Guard' });
+        });
+      } catch (e) { resolve({ ok: false, error: e.message }); }
+    });
+  }
+
+  function request(perms) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.permissions.request(perms, function (granted) { void chrome.runtime.lastError; resolve(Boolean(granted)); });
+      } catch (e) { resolve(false); }
+    });
+  }
+
+  function cleanHost(raw) {
+    var s = String(raw || '').trim().toLowerCase();
+    if (!s) return null;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//.test(s)) s = 'https://' + s;
+    try { var h = new URL(s).hostname.replace(/\.$/, ''); return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h) ? h : null; } catch (e) { return null; }
+  }
+
+  function originsFor(host) { return ['https://' + host + '/*', 'https://*.' + host + '/*']; }
+
+  function render(res) {
+    if (!res || !res.ok) { statusEl.textContent = (res && res.error) || 'Could not read browser control settings.'; return; }
+    var s = res.settings || { enabled: false, hosts: {} };
+    enabledBox.checked = s.enabled === true;
+    list.textContent = '';
+    var hosts = Object.keys(s.hosts || {}).sort();
+    hosts.forEach(function (host) {
+      var li = document.createElement('li');
+      var label = document.createElement('label');
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = s.hosts[host].enabled === true;
+      box.addEventListener('change', function () {
+        var want = box.checked;
+        var go = want ? request({ origins: originsFor(host) }) : Promise.resolve(true);
+        go.then(function (ok) {
+          if (!ok) { box.checked = false; statusEl.textContent = 'Chrome did not grant access to ' + host + '.'; return null; }
+          return send({ toggleHost: { host: host, enabled: want } }).then(render);
+        });
+      });
+      label.appendChild(box);
+      label.appendChild(document.createTextNode(' ' + host));
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', function () {
+        send({ removeHost: host }).then(function (r) {
+          try { chrome.permissions.remove({ origins: originsFor(host) }, function () { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
+          render(r);
+        });
+      });
+      li.appendChild(label);
+      li.appendChild(document.createTextNode(' '));
+      li.appendChild(remove);
+      list.appendChild(li);
+    });
+    var b = res.bridge || {};
+    var state = !s.enabled ? 'Off.'
+      : b.connected ? 'On. Connected to Helmian Hands on this PC.'
+        : b.state === 'permission-missing' ? 'On, but Chrome has not granted the native messaging permission yet.'
+          : 'On, waiting for Helmian Hands on this PC' + (b.lastError ? ' (' + b.lastError + ')' : '') + '.';
+    statusEl.textContent = state + (s.enabled ? ' ' + (hosts.length ? hosts.filter(function (h) { return s.hosts[h].enabled; }).length + ' site(s) allowed.' : 'No sites allowed yet.') : '');
+  }
+
+  enabledBox.addEventListener('change', function () {
+    if (!enabledBox.checked) { send({ enabled: false }).then(render); return; }
+    request({ permissions: ['nativeMessaging', 'scripting'] }).then(function (ok) {
+      if (!ok) { enabledBox.checked = false; statusEl.textContent = 'Browser control needs the native messaging and scripting permissions; Chrome did not grant them.'; return; }
+      send({ enabled: true }).then(render);
+    });
+  });
+
+  addBtn.addEventListener('click', function () {
+    var host = cleanHost(hostInput.value);
+    if (!host) { statusEl.textContent = 'Type a website address, for example x.com.'; return; }
+    request({ origins: originsFor(host), permissions: ['scripting'] }).then(function (ok) {
+      if (!ok) { statusEl.textContent = 'Chrome did not grant access to ' + host + '; it was not added.'; return; }
+      hostInput.value = '';
+      send({ addHost: host }).then(render);
+    });
+  });
+
+  send({}).then(render);
+})();
