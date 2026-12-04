@@ -9,7 +9,10 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { memoryStorage } from '../background/ledger.js';
 import {
+  AI_SITE_PRESET,
   BROWSER_COMMAND_TYPE,
+  BROWSER_CREDENTIAL_REQUEST_TYPE,
+  BROWSER_CREDENTIAL_TYPE,
   BROWSER_HELLO_TYPE,
   BROWSER_RESULT_TYPE,
   allowEntryFor,
@@ -17,6 +20,7 @@ import {
   getBrowserSettings,
   handleBrowserCommand,
   normalizeHost,
+  parseHostList,
   sameSite,
   scrubCredentials,
   setBrowserSettings,
@@ -66,7 +70,7 @@ test('hosts normalize to bare DNS names; IPs, bare words and junk are refused', 
 test('browser control is off by default and every host is off until added', async () => {
   const storage = memoryStorage();
   const s = await getBrowserSettings(storage);
-  assert.deepEqual(s, { enabled: false, hosts: {} });
+  assert.deepEqual(s, { enabled: false, vaultFill: false, hosts: {} });
   assert.equal(allowEntryFor(s, 'x.com'), null);
   const on = await setBrowserSettings(storage, { enabled: true });
   assert.equal(allowEntryFor(on, 'x.com'), null, 'turning it on allows no site by itself');
@@ -258,6 +262,9 @@ class El {
   append(c) { c.parentElement = this; this.children.push(c); return c; }
   getAttribute(n) { return n in this.attrs ? String(this.attrs[n]) : null; }
   get id() { return this.attrs.id || ''; }
+  get hidden() { return this.attrs.hidden === 'true' || this.attrs.hidden === ''; }
+  get disabled() { return this.attrs.disabled === 'true'; }
+  get readOnly() { return this.attrs.readonly === 'true'; }
   get type() { return this.attrs.type || ''; }
   get isContentEditable() { return this.attrs.contenteditable === 'true' || this.attrs.contenteditable === ''; }
   get innerText() { return [this._text, ...this.children.map((c) => (c.tagName === 'INPUT' || c.tagName === 'TEXTAREA') ? '' : c.innerText)].filter(Boolean).join(' '); }
@@ -317,9 +324,10 @@ async function loadPageScript(document) {
   return ctx.__helmianBrowserPage;
 }
 
-function socialPage({ composer = '' } = {}) {
+function socialPage({ composer = '', withCode = true } = {}) {
   const pw = new El('input', { id: 'pw', type: 'password', value: 'hunter2-secret' });
   const otp = new El('input', { id: 'code', autocomplete: 'one-time-code', value: '123456' });
+  if (!withCode) otp.attrs.hidden = 'true';
   const box = new El('div', { id: 'composer', contenteditable: 'true', role: 'textbox', 'aria-label': 'Post text' }, [], composer);
   const post = new El('button', { id: 'post', 'data-testid': 'tweetButton' }, [], 'Post');
   const more = new El('a', { id: 'more', href: '/more' }, [], 'More information');
@@ -361,7 +369,8 @@ test('page: a click whose label does not match the element is refused', async ()
 });
 
 test('page: a posting click needs postText, and it must be exactly what is written', async () => {
-  const p = socialPage({ composer: 'Hello from Troy' });
+  // (No 2-step code prompt on screen: with one, a posting click stops; see the vault tests.)
+  const p = socialPage({ composer: 'Hello from Troy', withCode: false });
   const page = await loadPageScript(makePage(p.body));
   const none = page.click({ selector: '#post', label: 'Post' });
   assert.equal(none.ok, false);
@@ -401,4 +410,248 @@ test('page: wait resolves when the element is there and times out when it is not
   const page = await loadPageScript(makePage(p.body));
   assert.equal((await page.wait({ selector: '#post', timeoutMs: 200 })).found, true);
   assert.equal((await page.wait({ selector: '#nope', timeoutMs: 200 })).found, false);
+});
+
+// ─── Bulk add and the AI-site preset ─────────────────────────────────────────
+
+test('bulk: a comma or newline list is checked like a single add, deduplicated', () => {
+  const r = parseHostList('x.com, https://www.LinkedIn.com/feed\nnews.ycombinator.com;x.com\n\n');
+  assert.deepEqual(r.hosts, ['x.com', 'www.linkedin.com', 'news.ycombinator.com']);
+  assert.deepEqual(r.invalid, []);
+  const bad = parseHostList('x.com, localhost, 10.0.0.1, not_a_host');
+  assert.deepEqual(bad.hosts, ['x.com']);
+  assert.deepEqual(bad.invalid, ['localhost', '10.0.0.1', 'not_a_host']);
+});
+
+test('bulk: addHosts adds them all, or nothing when any entry is bad; single add still works; still off by default', async () => {
+  const storage = memoryStorage();
+  const s1 = await setBrowserSettings(storage, { addHosts: ['x.com', 'linkedin.com', 'youtube.com'] });
+  assert.equal(s1.enabled, false, 'adding sites never turns browser control on');
+  assert.deepEqual(Object.keys(s1.hosts).sort(), ['linkedin.com', 'x.com', 'youtube.com']);
+  assert.equal(allowEntryFor(s1, 'x.com'), null, 'still off until the master switch');
+  await assert.rejects(setBrowserSettings(storage, { addHosts: ['reddit.com', 'localhost'] }), /localhost.*nothing was added/);
+  assert.equal((await getBrowserSettings(storage)).hosts['reddit.com'], undefined, 'no half-applied batch');
+  await assert.rejects(setBrowserSettings(storage, { addHosts: [] }), /No sites/);
+  const s2 = await setBrowserSettings(storage, { addHost: 'substack.com' });
+  assert.ok(s2.hosts['substack.com']);
+  const on = await setBrowserSettings(storage, { enabled: true });
+  assert.equal(allowEntryFor(on, 'www.youtube.com'), 'youtube.com');
+});
+
+test('preset: the 5 AI sites, the same list in the popup and the worker', async () => {
+  assert.deepEqual([...AI_SITE_PRESET], ['claude.ai', 'chatgpt.com', 'gemini.google.com', 'grok.com', 'chat.mistral.ai']);
+  const popup = await readFile(new URL('../popup/browser-control-panel.js', import.meta.url), 'utf8');
+  const m = /var AI_SITES = (\[[^\]]+\])/.exec(popup);
+  assert.deepEqual(JSON.parse(m[1].replace(/'/g, '"')), [...AI_SITE_PRESET]);
+  const html = await readFile(new URL('../popup/popup.html', import.meta.url), 'utf8');
+  for (const id of ['bcHost', 'bcAdd', 'bcBulk', 'bcBulkAdd', 'bcPresetAI', 'bcVaultFill']) assert.match(html, new RegExp(`id="${id}"`), id);
+  assert.match(html, />Add the 5 AI sites</);
+  const s = await setBrowserSettings(memoryStorage(), { addHosts: [...AI_SITE_PRESET] });
+  assert.deepEqual(Object.keys(s.hosts).sort(), [...AI_SITE_PRESET].sort());
+});
+
+// ─── Vault sign-in (fill_login) ──────────────────────────────────────────────
+
+// Fake credentials only, built at run time so no secret scanner flags them.
+const FAKE_USER = ['troy', 'example.test'].join('@');
+const FAKE_PASS = ['fake', 'pass', 'for', 'tests', '42'].join('-');
+const LOGIN_TABS = [{ id: 7, windowId: 1, active: true, url: 'https://x.com/i/flow/login', title: 'Log in to X' }];
+
+async function vaultStorage({ vaultFill = true } = {}) {
+  const storage = await enabledStorage(['x.com']);
+  if (vaultFill) await setBrowserSettings(storage, { vaultFill: true });
+  return storage;
+}
+
+function loginPage(form = { hasPassword: true, hasUsername: true, challenge: null }) {
+  const filledWith = [];
+  return { filledWith, page: { loginForm: () => form, fillLogin: (c) => { filledWith.push({ ...c }); return { ok: true, filled: ['username', 'password'], submitted: false }; } } };
+}
+
+function vaultCreds(calls, reply = { ok: true, username: FAKE_USER, password: FAKE_PASS }) {
+  return async (req) => { calls.push(req); return reply; };
+}
+
+test('vault: the vault toggle is off by default and separate from browser control', async () => {
+  const storage = await enabledStorage(['x.com']);
+  assert.equal((await getBrowserSettings(storage)).vaultFill, false);
+  const lp = loginPage();
+  const asked = [];
+  const r = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL }, { api: fakeApi({ tabs: LOGIN_TABS, page: lp.page }), requestCredential: vaultCreds(asked) });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /Vault sign-in is off/);
+  assert.equal(asked.length, 0, 'no credential is even requested');
+  const off = await setBrowserSettings(storage, { vaultFill: true, enabled: false });
+  assert.equal(off.vaultFill, true);
+  const r2 = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL }, { api: fakeApi({ tabs: LOGIN_TABS, page: lp.page }), requestCredential: vaultCreds(asked) });
+  assert.match(r2.error, /Browser control is off/, 'the master switch still wins');
+  assert.equal(asked.length, 0);
+});
+
+test('vault: no Executive Guard approval, wrong site, or a site off the allowlist -> nothing requested, nothing filled', async () => {
+  const storage = await vaultStorage();
+  const asked = [];
+  const lp = loginPage();
+  const deps = { api: fakeApi({ tabs: [...LOGIN_TABS, { id: 8, windowId: 1, active: false, url: 'https://www.facebook.com/login', title: 'Facebook' }], page: lp.page }), requestCredential: vaultCreds(asked) };
+  const noApproval = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' } }, deps);
+  assert.match(noApproval.error, /without a verified Executive Guard approval/);
+  const wrongSite = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'linkedin.com' }, approval: APPROVAL }, deps);
+  assert.match(wrongSite.error, /not linkedin\.com as approved/);
+  const offList = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 8, site: 'facebook.com' }, approval: APPROVAL }, deps);
+  assert.match(offList.error, /not on a site on Guard's browser-control allowlist/);
+  assert.equal(asked.length, 0);
+  assert.equal(lp.filledWith.length, 0);
+});
+
+test('vault: an approved fill fetches the credential once, fills, never submits, and never returns it', async () => {
+  const storage = await vaultStorage();
+  const asked = [];
+  const lp = loginPage();
+  const api = fakeApi({ tabs: LOGIN_TABS, page: lp.page });
+  const r = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL }, { api, requestCredential: vaultCreds(asked) });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(asked, [{ site: 'x.com', host: 'x.com' }]);
+  assert.deepEqual(lp.filledWith, [{ username: FAKE_USER, password: FAKE_PASS }]);
+  assert.deepEqual(r.result.filled, ['username', 'password']);
+  assert.equal(r.result.submitted, false);
+  const out = JSON.stringify(r);
+  assert.ok(!out.includes(FAKE_PASS) && !out.includes(FAKE_USER), 'the credential never comes back in the result');
+  assert.deepEqual(api.calls.map((c) => c[2]), ['loginForm', 'fillLogin'], 'looked at the form first, then filled once');
+  // The object handed to the page is wiped afterwards.
+  const handed = api.calls.find((c) => c[2] === 'fillLogin')[3];
+  assert.deepEqual(handed, { username: '', password: '' });
+});
+
+test('vault: a 2FA prompt or captcha stops before any credential is fetched', async () => {
+  for (const challenge of ['2fa', 'captcha']) {
+    const storage = await vaultStorage();
+    const asked = [];
+    const lp = loginPage({ hasPassword: false, hasUsername: false, challenge });
+    const r = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL }, { api: fakeApi({ tabs: LOGIN_TABS, page: lp.page }), requestCredential: vaultCreds(asked) });
+    assert.equal(r.ok, false);
+    assert.equal(r.challenge, challenge);
+    assert.equal(r.needsHuman, true);
+    assert.match(r.error, /Troy finishes this step by hand/);
+    assert.equal(asked.length, 0, challenge);
+  }
+});
+
+test('vault: no login form, or no vault entry, fills nothing', async () => {
+  const storage = await vaultStorage();
+  const asked = [];
+  const none = loginPage({ hasPassword: false, hasUsername: false, challenge: null });
+  const r1 = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL }, { api: fakeApi({ tabs: LOGIN_TABS, page: none.page }), requestCredential: vaultCreds(asked) });
+  assert.match(r1.error, /no sign-in form/);
+  assert.equal(asked.length, 0);
+  const lp = loginPage();
+  const r2 = await handleBrowserCommand(storage, { op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL }, { api: fakeApi({ tabs: LOGIN_TABS, page: lp.page }), requestCredential: vaultCreds(asked, { ok: false, error: 'no vault entry for x.com' }) });
+  assert.equal(r2.ok, false);
+  assert.match(r2.error, /no credential from the vault for x\.com: no vault entry/);
+  assert.equal(lp.filledWith.length, 0);
+});
+
+test('vault bridge: the extension asks the spoke for the credential on the same port, once per command', async () => {
+  const storage = await vaultStorage();
+  let port;
+  const lp = loginPage();
+  const bridge = createBrowserControlBridge(storage, {
+    connectNative: () => { port = fakePort(); return port; },
+    hasPermission: async () => true,
+    api: fakeApi({ tabs: LOGIN_TABS, page: lp.page }),
+    setTimer: (f, ms) => setTimeout(f, Math.min(ms, 200)), clearTimer: (t) => clearTimeout(t),
+  });
+  await bridge.sync();
+  port.emit({ type: BROWSER_COMMAND_TYPE, id: 'c9', op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL });
+  await new Promise((r) => setTimeout(r, 10));
+  const ask = port.posted.find((m) => m.type === BROWSER_CREDENTIAL_REQUEST_TYPE);
+  assert.deepEqual(ask, { type: BROWSER_CREDENTIAL_REQUEST_TYPE, id: 'c9', site: 'x.com' });
+  port.emit({ type: BROWSER_CREDENTIAL_TYPE, id: 'nope', ok: true, username: 'x', password: 'y' }); // not this command: ignored
+  port.emit({ type: BROWSER_CREDENTIAL_TYPE, id: 'c9', ok: true, username: FAKE_USER, password: FAKE_PASS });
+  await new Promise((r) => setTimeout(r, 10));
+  const res = port.posted.find((m) => m.type === BROWSER_RESULT_TYPE && m.id === 'c9');
+  assert.equal(res.ok, true, res.error);
+  assert.ok(!JSON.stringify(res).includes(FAKE_PASS));
+  assert.deepEqual(lp.filledWith, [{ username: FAKE_USER, password: FAKE_PASS }]);
+});
+
+test('vault bridge: no answer from the spoke times out and fills nothing', async () => {
+  const storage = await vaultStorage();
+  let port;
+  const lp = loginPage();
+  const bridge = createBrowserControlBridge(storage, {
+    connectNative: () => { port = fakePort(); return port; },
+    hasPermission: async () => true,
+    api: fakeApi({ tabs: LOGIN_TABS, page: lp.page }),
+    setTimer: (f) => setTimeout(f, 20), clearTimer: (t) => clearTimeout(t),
+  });
+  await bridge.sync();
+  port.emit({ type: BROWSER_COMMAND_TYPE, id: 'c10', op: 'fill_login', args: { tabId: 7, site: 'x.com' }, approval: APPROVAL });
+  await new Promise((r) => setTimeout(r, 80));
+  const res = port.posted.find((m) => m.type === BROWSER_RESULT_TYPE && m.id === 'c10');
+  assert.equal(res.ok, false);
+  assert.match(res.error, /did not answer in time/);
+  assert.equal(lp.filledWith.length, 0);
+});
+
+function loginDom({ code = false, captcha = false, identifierOnly = false } = {}) {
+  const user = new El('input', { id: 'user', type: 'text', name: 'username', autocomplete: 'username' });
+  const pw = new El('input', { id: 'pw', type: 'password', name: 'password', autocomplete: 'current-password' });
+  const signIn = new El('button', { id: 'go', type: 'submit' }, [], 'Log in');
+  const kids = identifierOnly ? [user, signIn] : [user, pw, signIn];
+  if (code) kids.push(new El('input', { id: 'otp', type: 'text', name: 'verification_code', autocomplete: 'one-time-code' }));
+  const form = new El('form', { id: 'f' }, kids);
+  const body = new El('body', {}, [new El('h1', {}, [], 'Sign in'), form, ...(captcha ? [new El('div', { id: 'cap', 'data-sitekey': 'site-key-placeholder' })] : [])]);
+  return { body, user, pw, signIn };
+}
+
+test('page: fillLogin fills the login form only and never presses the button', async () => {
+  const d = loginDom();
+  const page = await loadPageScript(makePage(d.body));
+  assert.deepEqual(JSON.parse(JSON.stringify(page.loginForm())), { hasPassword: true, hasUsername: true, challenge: null });
+  const r = page.fillLogin({ username: FAKE_USER, password: FAKE_PASS });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual([...r.filled], ['username', 'password']);
+  assert.equal(r.submitted, false);
+  assert.equal(d.user.value, FAKE_USER);
+  assert.equal(d.pw.value, FAKE_PASS);
+  assert.equal(d.signIn.clicked, 0, 'never submits');
+  assert.ok(!JSON.stringify(r).includes(FAKE_PASS));
+  assert.ok(d.pw.events.includes('input'), 'the page sees an input event');
+});
+
+test('page: identifier-first sign-in fills only the username step', async () => {
+  const d = loginDom({ identifierOnly: true });
+  const page = await loadPageScript(makePage(d.body));
+  const r = page.fillLogin({ username: FAKE_USER, password: FAKE_PASS });
+  assert.deepEqual([...r.filled], ['username']);
+});
+
+test('page: a 2-step code prompt or a captcha stops the fill and blocks a submit click', async () => {
+  for (const opt of [{ code: true }, { captcha: true }]) {
+    const d = loginDom(opt);
+    const page = await loadPageScript(makePage(d.body));
+    const want = opt.code ? '2fa' : 'captcha';
+    assert.equal(page.loginForm().challenge, want);
+    const r = page.fillLogin({ username: FAKE_USER, password: FAKE_PASS });
+    assert.equal(r.ok, false);
+    assert.equal(r.challenge, want);
+    assert.equal(d.pw.value, '', 'nothing filled');
+    const c = page.click({ selector: '#go', label: 'Log in', postText: 'anything' });
+    assert.equal(c.ok, false);
+    assert.match(c.error, /Troy finishes it by hand/);
+    assert.equal(d.signIn.clicked, 0);
+  }
+});
+
+test('page: typing into a password field is still refused outside the vault path', async () => {
+  const d = loginDom();
+  const page = await loadPageScript(makePage(d.body));
+  const r = page.type({ selector: '#pw', text: 'abc' });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /never types into those/);
+});
+
+test('validate: fill_login takes only a tab and the approved site (never a password)', () => {
+  assert.deepEqual(validateCommand('fill_login', { tabId: 3, site: 'x.com', password: 'nope' }), { tabId: 3, site: 'x.com' });
+  assert.throws(() => validateCommand('fill_login', { tabId: 3 }), /site is required/);
 });

@@ -27,19 +27,39 @@
 //   - Never reads or returns password/one-time-code/payment field values,
 //     never types into them, never touches cookies (no cookies permission),
 //     and every returned text is scrubbed of credential shapes.
+//
+// Vault sign-in (fill_login) is the ONE narrow exception to "never touch
+// password fields", behind its own toggle (vaultFill), OFF by default:
+//   - only on a tab whose site is on the allowlist, only with a verified
+//     Executive Guard approval for that exact site (like every change);
+//   - the credential is fetched just-in-time from the Hands spoke over this
+//     same native port (the spoke gets it from the runner's vault with a
+//     single-use ticket bound to the approved job), used once to fill the
+//     login form, and never stored, logged, or returned;
+//   - never submits anything, and stops when the page shows a 2FA code
+//     prompt or a captcha (the user finishes those by hand);
+//   - no vault entry for the site -> nothing is filled.
 
 export const BROWSER_NATIVE_HOST = 'com.helmian.browser';
 export const BROWSER_SETTINGS_KEY = 'helmian.browserControl.settings';
 export const BROWSER_COMMAND_TYPE = 'helmian:browser-command';
 export const BROWSER_RESULT_TYPE = 'helmian:browser-result';
 export const BROWSER_HELLO_TYPE = 'helmian:browser-hello';
+export const BROWSER_CREDENTIAL_REQUEST_TYPE = 'helmian:browser-credential-request';
+export const BROWSER_CREDENTIAL_TYPE = 'helmian:browser-credential';
 export const READ_OPS = Object.freeze(['tabs', 'read', 'wait', 'screenshot']);
 export const ACT_OPS = Object.freeze(['focus', 'navigate', 'click', 'type']);
+// Vault sign-in: changing, approval-gated like ACT_OPS, plus its own toggle.
+export const VAULT_OPS = Object.freeze(['fill_login']);
+/** The five AI chat sites Troy uses, for the popup's one-click preset. */
+export const AI_SITE_PRESET = Object.freeze(['claude.ai', 'chatgpt.com', 'gemini.google.com', 'grok.com', 'chat.mistral.ai']);
+const MAX_BULK_HOSTS = 100;
+const CREDENTIAL_WAIT_MS = 30000;
 const PAGE_SCRIPT = 'content/browser-page.js';
 const MAX_TEXT = 60000;
 const MAX_TYPE = 5000;
 
-const DEFAULT_SETTINGS = Object.freeze({ enabled: false, hosts: {} });
+const DEFAULT_SETTINGS = Object.freeze({ enabled: false, vaultFill: false, hosts: {} });
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
@@ -65,7 +85,24 @@ export function cleanSettings(raw) {
     if (!host) continue;
     hosts[host] = { enabled: v === true || v?.enabled === true, addedAt: typeof v?.addedAt === 'string' ? v.addedAt : null };
   }
-  return { enabled: s.enabled === true, hosts };
+  return { enabled: s.enabled === true, vaultFill: s.vaultFill === true, hosts };
+}
+
+/**
+ * Split a pasted list ("x.com, linkedin.com\nhttps://www.youtube.com/") into
+ * hosts, validated exactly like a single add (normalizeHost). Returns
+ * { hosts: [unique valid hosts], invalid: [entries that are not website addresses] }.
+ */
+export function parseHostList(text) {
+  const parts = String(text ?? '').split(/[\s,;]+/u).map((x) => x.trim()).filter(Boolean);
+  const hosts = [];
+  const invalid = [];
+  for (const part of parts) {
+    const h = normalizeHost(part);
+    if (!h) { invalid.push(part.slice(0, 80)); continue; }
+    if (!hosts.includes(h)) hosts.push(h);
+  }
+  return { hosts, invalid };
 }
 
 export async function getBrowserSettings(storage) {
@@ -75,12 +112,28 @@ export async function getBrowserSettings(storage) {
 
 export async function setBrowserSettings(storage, patch = {}) {
   const cur = await getBrowserSettings(storage);
-  const next = { enabled: cur.enabled, hosts: { ...cur.hosts } };
+  const next = { enabled: cur.enabled, vaultFill: cur.vaultFill, hosts: { ...cur.hosts } };
   if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (typeof patch.vaultFill === 'boolean') next.vaultFill = patch.vaultFill;
   if (patch.addHost != null) {
     const host = normalizeHost(patch.addHost);
     if (!host) throw new Error('That is not a website address (example: x.com)');
     next.hosts[host] = { enabled: true, addedAt: new Date().toISOString() };
+  }
+  if (patch.addHosts != null) {
+    // Bulk add: every entry is checked the same way as a single add; one bad
+    // entry refuses the whole batch so nothing half-applies.
+    const list = Array.isArray(patch.addHosts) ? patch.addHosts : [];
+    if (!list.length) throw new Error('No sites to add');
+    if (list.length > MAX_BULK_HOSTS) throw new Error(`At most ${MAX_BULK_HOSTS} sites at a time`);
+    const hosts = [];
+    for (const raw of list) {
+      const host = normalizeHost(raw);
+      if (!host) throw new Error(`"${String(raw).slice(0, 80)}" is not a website address (example: x.com); nothing was added`);
+      hosts.push(host);
+    }
+    const at = new Date().toISOString();
+    for (const host of hosts) next.hosts[host] = { enabled: true, addedAt: next.hosts[host]?.addedAt || at };
   }
   if (patch.removeHost != null) {
     const host = normalizeHost(patch.removeHost);
@@ -208,6 +261,8 @@ export function validateCommand(op, args = {}) {
         tabId: int(a.tabId, 'tabId'), site: text(a.site, 'site', 253), selector: text(a.selector, 'selector', 500),
         text: text(a.text, 'text', MAX_TYPE), ...(a.clear === true ? { clear: true } : {}),
       };
+    case 'fill_login':
+      return { tabId: int(a.tabId, 'tabId'), site: text(a.site, 'site', 253) };
     default:
       throw new CommandError(`unknown browser command ${String(op)}`);
   }
@@ -261,14 +316,17 @@ function hostOf(url) {
  * Run one command from the spoke. Never throws; always returns
  * { ok: true, result } or { ok: false, error }.
  */
-export async function handleBrowserCommand(storage, msg, { api = chromeBrowserApi() } = {}) {
+export async function handleBrowserCommand(storage, msg, { api = chromeBrowserApi(), requestCredential = null } = {}) {
   try {
     const op = String(msg?.op || '');
-    if (![...READ_OPS, ...ACT_OPS].includes(op)) throw new CommandError(`unknown browser command ${op}`);
+    if (![...READ_OPS, ...ACT_OPS, ...VAULT_OPS].includes(op)) throw new CommandError(`unknown browser command ${op}`);
     const args = validateCommand(op, msg?.args);
     const settings = await getBrowserSettings(storage);
     if (!settings.enabled) throw new CommandError('Browser control is off in Helmian Guard. The user turns it on in the Guard popup (Browser control) and adds the sites the AI may use.');
-    const mutating = ACT_OPS.includes(op);
+    const mutating = ACT_OPS.includes(op) || VAULT_OPS.includes(op);
+    if (VAULT_OPS.includes(op) && !settings.vaultFill) {
+      throw new CommandError('Vault sign-in is off in Helmian Guard. The user turns it on in the Guard popup (Browser control > "Let AIs sign in from the vault"). Nothing was filled.');
+    }
     if (mutating) {
       // The spoke only sends a changing command after it verified the signed
       // Executive Guard decision for these exact arguments; it says so here.
@@ -348,12 +406,54 @@ export async function handleBrowserCommand(storage, msg, { api = chromeBrowserAp
         if (!r?.ok) return { ok: false, error: r?.error || 'type failed' };
         return { ok: true, result: scrubDeep({ ...base, ...r }) };
       }
+      case 'fill_login':
+        return { ok: false, ...(await fillLoginFromVault({ api, tab, host, entry, base, requestCredential })) };
       default:
         throw new CommandError(`unknown browser command ${op}`);
     }
   } catch (e) {
     return { ok: false, error: e?.message || String(e) };
   }
+}
+
+// ─── Vault sign-in (fill_login) ──────────────────────────────────────────────
+
+/**
+ * Look at the login form first (2FA/captcha -> stop, no form -> stop), and only
+ * then ask the spoke for the credential, fill once, and forget it. The
+ * returned object never carries the username or password.
+ * Returns the fields to merge into { ok: false, ... } or a full { ok: true } result
+ * (the caller spreads it after ok:false, so an ok:true here wins).
+ */
+async function fillLoginFromVault({ api, tab, host, entry, base, requestCredential }) {
+  const stop = (reason, challenge) => ({ error: reason, ...(challenge ? { challenge, needsHuman: true } : {}) });
+  const form = await api.runInPage(tab.id, 'loginForm', {});
+  if (form?.challenge) return stop(`stopped: ${host} is showing a ${form.challenge === 'captcha' ? 'captcha' : '2-step verification code prompt'}. Guard never fills or submits those; Troy finishes this step by hand. Nothing was filled.`, form.challenge);
+  if (!form?.hasPassword && !form?.hasUsername) return stop(`no sign-in form is visible on ${host}; open the site's sign-in page first. Nothing was filled.`);
+  if (typeof requestCredential !== 'function') return stop('the Hands spoke cannot hand Guard a credential on this channel. Nothing was filled.');
+  let cred = await requestCredential({ site: entry, host }).catch((e) => ({ ok: false, error: e?.message || String(e) }));
+  if (!cred?.ok) return stop(`no credential from the vault for ${entry}: ${scrubCredentials(String(cred?.error || 'not available')).slice(0, 300)}. Nothing was filled.`);
+  const payload = { username: typeof cred.username === 'string' ? cred.username : '', password: typeof cred.password === 'string' ? cred.password : '' };
+  cred = null;
+  let r;
+  try {
+    r = await api.runInPage(tab.id, 'fillLogin', payload);
+  } finally {
+    payload.username = '';
+    payload.password = '';
+  }
+  if (!r?.ok) return stop(scrubCredentials(String(r?.error || 'fill failed')).slice(0, 300), r?.challenge || null);
+  return {
+    ok: true,
+    result: {
+      ...base,
+      filled: Array.isArray(r.filled) ? r.filled.filter((f) => f === 'username' || f === 'password') : [],
+      submitted: false,
+      next: r.filled?.includes('password')
+        ? 'Filled, not submitted. Clicking the sign-in button is a separate approval (browser_click). If a code or captcha appears, Troy finishes it by hand.'
+        : 'Only the username step was on this page. Click Next (approval), then run browser_sign_in again for the password step.',
+    },
+  };
 }
 
 // ─── Native Messaging bridge (com.helmian.browser) ───────────────────────────
@@ -402,10 +502,31 @@ export function createBrowserControlBridge(storage, {
     if (cur?.disconnect) { try { cur.disconnect(); } catch { /* already gone */ } }
   }
 
+  // Credential replies from the spoke, by command id. One request per command.
+  const credentialWaits = new Map();
+
+  function requestCredentialOn(p, commandId) {
+    return ({ site }) => new Promise((resolve) => {
+      const id = String(commandId ?? '');
+      if (!id || credentialWaits.has(id)) { resolve({ ok: false, error: 'one credential per command' }); return; }
+      const t = setTimer(() => { credentialWaits.delete(id); resolve({ ok: false, error: 'the Hands spoke did not answer in time' }); }, CREDENTIAL_WAIT_MS);
+      credentialWaits.set(id, (reply) => { clearTimer(t); credentialWaits.delete(id); resolve(reply); });
+      try { p.postMessage({ type: BROWSER_CREDENTIAL_REQUEST_TYPE, id, site }); } catch (e) { credentialWaits.get(id)?.({ ok: false, error: 'the browser channel closed' }); }
+    });
+  }
+
+  function onCredential(msg) {
+    const done = credentialWaits.get(String(msg?.id ?? ''));
+    if (!done) return;
+    done({ ok: msg.ok === true, username: msg.username, password: msg.password, error: msg.error });
+  }
+
   async function onCommand(p, msg) {
+    if (msg?.type === BROWSER_CREDENTIAL_TYPE) { onCredential(msg); return; }
     if (!msg || msg.type !== BROWSER_COMMAND_TYPE) return;
     lastCommandAt = new Date().toISOString();
-    const out = await handleBrowserCommand(storage, msg, api ? { api } : {});
+    const deps = { ...(api ? { api } : {}), requestCredential: requestCredentialOn(p, msg.id) };
+    const out = await handleBrowserCommand(storage, msg, deps);
     try { p.postMessage({ type: BROWSER_RESULT_TYPE, id: msg.id ?? null, ...out }); } catch { /* port closed mid-command */ }
   }
 

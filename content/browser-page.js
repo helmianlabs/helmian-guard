@@ -21,13 +21,19 @@
 //     label the caller gave (the label is what the approval card showed).
 (function install(root) {
   'use strict';
-  if (root.__helmianBrowserPage && root.__helmianBrowserPage.version === 1) return;
+  // Version 2 adds the vault sign-in helpers; an older copy left in a page by
+  // a previous Guard build is replaced.
+  if (root.__helmianBrowserPage && root.__helmianBrowserPage.version >= 2) return;
 
   var SENSITIVE_TYPES = /^(password|hidden|file)$/i;
   var SENSITIVE_AUTOCOMPLETE = /(password|one-time-code|cc-|card|csc|cvc|security-code)/i;
   var SENSITIVE_NAME = /(passw|passcode|otp\b|one.?time|2fa|totp|cvv|cvc|card.?number|security.?code|ssn)/i;
   // Words on a control that publishes, sends or commits something.
   var SUBMIT_WORDS = /\b(post|posts|tweet|reply|repost|retweet|publish|submit|send|comment|share|upload|save|confirm|go live|schedule|apply|buy|pay|place order|delete|remove|subscribe|follow|join|vote|upvote|downvote)\b/i;
+  // 2-step verification prompts and captchas: Guard stops at these (never fills or submits them).
+  var CHALLENGE_NAME = /(otp|one.?time|2fa|two.?factor|totp|verification.?code|verify.?code|security.?code|auth.?code|sms.?code|passcode|pin.?code)/i;
+  var CAPTCHA_SELECTOR = 'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"],iframe[src*="arkoselabs"],iframe[src*="funcaptcha"],.g-recaptcha,.h-captcha,.cf-turnstile,[data-sitekey],#captcha,[name="captcha"]';
+  var USERNAME_HINT = /(user|email|e-mail|login|identifier|phone|account|handle|session\[username)/i;
   var INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="combobox"],[contenteditable="true"],[contenteditable=""]';
 
   function norm(text) {
@@ -267,6 +273,89 @@
     } catch (e) { /* best effort */ }
   }
 
+  /** 'captcha' | '2fa' | null for what the page is asking right now. */
+  function detectChallenge() {
+    var doc = root.document;
+    var caps = doc.querySelectorAll(CAPTCHA_SELECTOR);
+    for (var i = 0; i < caps.length; i += 1) if (isVisible(caps[i])) return 'captcha';
+    var inputs = doc.querySelectorAll('input');
+    for (var j = 0; j < inputs.length; j += 1) {
+      var el = inputs[j];
+      if (!isVisible(el)) continue;
+      var type = (attr(el, 'type') || 'text').toLowerCase();
+      if (/^(hidden|checkbox|radio|submit|button|reset|image|file|password)$/.test(type)) continue;
+      if (/one-time-code/i.test(attr(el, 'autocomplete'))) return '2fa';
+      var ident = [attr(el, 'name'), attr(el, 'id'), attr(el, 'aria-label'), attr(el, 'placeholder'), attr(el, 'data-testid')].join(' ');
+      if (CHALLENGE_NAME.test(ident)) return '2fa';
+    }
+    return null;
+  }
+
+  function usableInput(el) {
+    return el && isVisible(el) && el.disabled !== true && el.readOnly !== true;
+  }
+
+  /** The visible login fields: { password: el|null, username: el|null }. */
+  function loginFields() {
+    var doc = root.document;
+    var pw = null;
+    var pws = doc.querySelectorAll('input[type="password"]');
+    for (var i = 0; i < pws.length; i += 1) {
+      if (usableInput(pws[i]) && !/new-password/i.test(attr(pws[i], 'autocomplete'))) { pw = pws[i]; break; }
+    }
+    var pwForm = pw && pw.form ? pw.form : null;
+    var user = null;
+    var cands = doc.querySelectorAll('input');
+    for (var j = 0; j < cands.length; j += 1) {
+      var el = cands[j];
+      if (pwForm && el.form !== pwForm) continue; // with a password box, only its own form
+      if (!usableInput(el)) continue;
+      var type = (attr(el, 'type') || 'text').toLowerCase();
+      if (!/^(text|email|tel)$/.test(type)) continue;
+      var ac = attr(el, 'autocomplete').toLowerCase();
+      if (/one-time-code|cc-|card/.test(ac)) continue;
+      var ident = [attr(el, 'name'), attr(el, 'id'), attr(el, 'aria-label'), attr(el, 'placeholder'), attr(el, 'data-testid')].join(' ');
+      if (CHALLENGE_NAME.test(ident)) continue;
+      if (type === 'email' || /username|email/.test(ac) || USERNAME_HINT.test(ident)) { user = el; break; }
+    }
+    return { password: pw, username: user };
+  }
+
+  /** What the sign-in page shows; never any field value. */
+  function loginForm() {
+    var challenge = detectChallenge();
+    var f = loginFields();
+    return { hasPassword: Boolean(f.password), hasUsername: Boolean(f.username), challenge: challenge };
+  }
+
+  function setFieldValue(el, value) {
+    try { if (el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+    if (el.focus) el.focus();
+    var proto = root.HTMLInputElement && root.HTMLInputElement.prototype;
+    var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+    fire(el, 'input', { inputType: 'insertReplacementText' });
+    fire(el, 'change');
+  }
+
+  /**
+   * Vault sign-in: fill the visible login form with the credential Guard just
+   * fetched, never submit, and stop at a 2FA prompt or captcha. Returns only
+   * which fields were filled, never their contents.
+   */
+  function fillLogin(cred) {
+    var c = cred || {};
+    var challenge = detectChallenge();
+    if (challenge) return { ok: false, challenge: challenge, error: 'stopped: the page is showing a ' + (challenge === 'captcha' ? 'captcha' : '2-step verification code prompt') + '; Troy finishes it by hand. Nothing was filled.' };
+    var f = loginFields();
+    if (!f.password && !f.username) return { ok: false, error: 'no sign-in form is visible on this page. Nothing was filled.' };
+    var filled = [];
+    if (f.username && typeof c.username === 'string' && c.username) { setFieldValue(f.username, c.username); filled.push('username'); }
+    if (f.password && typeof c.password === 'string' && c.password) { setFieldValue(f.password, c.password); filled.push('password'); }
+    if (!filled.length) return { ok: false, error: 'the vault entry has nothing for the fields on this page. Nothing was filled.' };
+    return { ok: true, filled: filled, submitted: false };
+  }
+
   function click(opts) {
     var o = opts || {};
     var hit = find(o.selector);
@@ -281,6 +370,8 @@
     }
     var submit = looksLikeSubmit(el);
     if (submit) {
+      var ch = detectChallenge();
+      if (ch) return { ok: false, challenge: ch, error: 'stopped: the page is showing a ' + (ch === 'captcha' ? 'captcha' : '2-step verification code prompt') + '. Guard never submits those; Troy finishes it by hand. Nothing was clicked.' };
       var postText = norm(o.postText);
       if (!postText) {
         return { ok: false, needsPostText: true, error: 'refused: "' + name.slice(0, 80) + '" looks like it posts, sends or submits. Call browser_click again with postText set to the exact text that will be posted (or a short description if nothing is typed), so the approval card shows it. Nothing was clicked.' };
@@ -346,11 +437,14 @@
   }
 
   root.__helmianBrowserPage = {
-    version: 1,
+    version: 2,
     read: read,
     wait: wait,
     click: click,
     type: type,
+    loginForm: loginForm,
+    fillLogin: fillLogin,
+    detectChallenge: detectChallenge,
     // exported for tests
     isSensitiveField: isSensitiveField,
     looksLikeSubmit: looksLikeSubmit,
