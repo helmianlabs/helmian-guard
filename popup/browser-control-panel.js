@@ -9,6 +9,12 @@
   var addBtn = document.getElementById('bcAdd');
   var list = document.getElementById('bcHosts');
   var statusEl = document.getElementById('bcStatus');
+  var bulkInput = document.getElementById('bcBulk');
+  var bulkBtn = document.getElementById('bcBulkAdd');
+  var presetBtn = document.getElementById('bcPresetAI');
+  var vaultBox = document.getElementById('bcVaultFill');
+  // Keep in step with AI_SITE_PRESET in background/browser-control.js (a test checks).
+  var AI_SITES = ['claude.ai', 'chatgpt.com', 'gemini.google.com', 'grok.com', 'chat.mistral.ai'];
   if (!enabledBox || !addBtn || !list) return;
 
   function send(settings) {
@@ -39,10 +45,34 @@
 
   function originsFor(host) { return ['https://' + host + '/*', 'https://*.' + host + '/*']; }
 
+  /** Same checks as the single add, for a pasted list. */
+  function parseList(text) {
+    var parts = String(text || '').split(/[\s,;]+/).filter(Boolean);
+    var hosts = [];
+    var invalid = [];
+    parts.forEach(function (p) {
+      var h = cleanHost(p);
+      if (!h || /^\d+(\.\d+){3}$/.test(h)) { invalid.push(p); return; }
+      if (hosts.indexOf(h) === -1) hosts.push(h);
+    });
+    return { hosts: hosts, invalid: invalid };
+  }
+
+  function addMany(hosts, after) {
+    var origins = [];
+    hosts.forEach(function (h) { origins = origins.concat(originsFor(h)); });
+    // One Chrome prompt for the whole list (it must happen inside this click).
+    request({ origins: origins, permissions: ['scripting'] }).then(function (ok) {
+      if (!ok) { statusEl.textContent = 'Chrome did not grant access to those sites; none were added.'; return; }
+      send({ addHosts: hosts }).then(function (r) { render(r); if (r && r.ok && after) after(); });
+    });
+  }
+
   function render(res) {
     if (!res || !res.ok) { statusEl.textContent = (res && res.error) || 'Could not read browser control settings.'; return; }
     var s = res.settings || { enabled: false, hosts: {} };
     enabledBox.checked = s.enabled === true;
+    if (vaultBox) vaultBox.checked = s.vaultFill === true;
     list.textContent = '';
     var hosts = Object.keys(s.hosts || {}).sort();
     hosts.forEach(function (host) {
@@ -80,7 +110,7 @@
       : b.connected ? 'On. Connected to Helmian Hands on this PC.'
         : b.state === 'permission-missing' ? 'On, but Chrome has not granted the native messaging permission yet.'
           : 'On, waiting for Helmian Hands on this PC' + (b.lastError ? ' (' + b.lastError + ')' : '') + '.';
-    statusEl.textContent = state + (s.enabled ? ' ' + (hosts.length ? hosts.filter(function (h) { return s.hosts[h].enabled; }).length + ' site(s) allowed.' : 'No sites allowed yet.') : '');
+    statusEl.textContent = state + (s.enabled ? ' ' + (hosts.length ? hosts.filter(function (h) { return s.hosts[h].enabled; }).length + ' site(s) allowed.' : 'No sites allowed yet.') + (s.vaultFill ? ' Vault sign-in is on.' : '') : '');
   }
 
   enabledBox.addEventListener('change', function () {
@@ -100,6 +130,23 @@
       send({ addHost: host }).then(render);
     });
   });
+
+  if (bulkBtn && bulkInput) {
+    bulkBtn.addEventListener('click', function () {
+      var parsed = parseList(bulkInput.value);
+      if (parsed.invalid.length) { statusEl.textContent = 'Not website addresses: ' + parsed.invalid.slice(0, 5).join(', ') + '. Fix or remove them; nothing was added.'; return; }
+      if (!parsed.hosts.length) { statusEl.textContent = 'Type or paste some sites first, for example x.com, linkedin.com.'; return; }
+      addMany(parsed.hosts, function () { bulkInput.value = ''; });
+    });
+  }
+
+  if (presetBtn) presetBtn.addEventListener('click', function () { addMany(AI_SITES.slice()); });
+
+  if (vaultBox) {
+    vaultBox.addEventListener('change', function () {
+      send({ vaultFill: vaultBox.checked === true }).then(render);
+    });
+  }
 
   send({}).then(render);
 })();

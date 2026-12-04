@@ -163,7 +163,16 @@
       <input id="bcHost" type="text" autocomplete="off" spellcheck="false" placeholder="Add a site, e.g. x.com">
       <button id="bcAdd" type="button">Allow site</button>
     </div>
+    <div class="row">
+      <textarea id="bcBulk" rows="3" autocomplete="off" spellcheck="false" placeholder="Add several sites at once: one per line or separated by commas, e.g. x.com, linkedin.com"></textarea>
+      <button id="bcBulkAdd" type="button">Allow all listed sites</button>
+    </div>
+    <div class="row">
+      <button id="bcPresetAI" type="button" title="claude.ai, chatgpt.com, gemini.google.com, grok.com, chat.mistral.ai">Add the 5 AI sites</button>
+    </div>
     <ul id="bcHosts" class="alerts"></ul>
+    <label class="row"><input id="bcVaultFill" type="checkbox"> Let AIs sign in from the vault (off by default)</label>
+    <p class="muted">Only for sites listed above that also have an entry in your Helmian vault. Each sign-in waits for your Allow, fills the login form only, never presses Sign in, and stops at 2-step codes and captchas for you to finish. Passwords come straight from the vault for that one fill and are never shown, saved or logged.</p>
     <p id="bcStatus" class="muted" role="status"></p>
   </section>
 
