@@ -187,3 +187,28 @@ test('Troy ruling Dec 4: Guard verifies the live relay hash that binds from and 
   const badFrom = await signWake(privateKey, pinned.keyId, { from: 'Paul <x>' });
   assert.equal((await verifyWakeEnvelopeBrowser(badFrom, pinned, { now })).code, 'invalid-from');
 });
+
+test('A wake deferred for no live tab can be retried with the same envelope before exp, then is single-use', async () => {
+  const { privateKey, pinned } = makeKeypair();
+  const storage = memoryStorage();
+  const now = Date.UTC(2026, 11, 1, 15, 0, 30);
+  await setNudgeSettings(storage, { enabled: true, sites: { 'chatgpt.com': true } });
+  const env = await signWake(privateKey, pinned.keyId, { envelopeId: 'wake_defer', nonce: 'nonce-defer-0000000001' });
+  const opts = { pinned, expectedTenantId: 'tenant-acme', expectedDeviceId: 'dev-pc-1' };
+
+  const first = await handleSpokeWakeEnvelope(storage, env, { ...opts, now, sendToTab: async () => ({ ok: true }) });
+  assert.equal(first.outcome, 'deferred');
+  assert.equal(first.reason, 'tab-unavailable');
+
+  // The tab says hello; the Spoke retries the SAME envelope inside its 120 s window.
+  await noteTab(storage, 9, 'chatgpt.com', now + 20000);
+  const sent = [];
+  const retry = await handleSpokeWakeEnvelope(storage, env, { ...opts, now: now + 20000, sendToTab: async (tabId, msg) => { sent.push(tabId); return { ok: true }; } });
+  assert.equal(retry.ok, true);
+  assert.equal(retry.outcome, 'sent');
+  assert.deepEqual(sent, [9]);
+
+  // Once delivered it stays single-use.
+  const again = await handleSpokeWakeEnvelope(storage, env, { ...opts, now: now + 30000, sendToTab: async () => ({ ok: true }) });
+  assert.equal(again.reason, 'replay-rejected');
+});

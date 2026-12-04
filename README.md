@@ -1,7 +1,7 @@
 # Helmian Guard Browser Extension 🛡️
 
 > **Universal Browser Extension for In-Line AI Defense & Provenance Inspection**  
-> Extension Manifest: **v1.3.0** · Package: **v1.3.0** · **336 / 336 Tests Passing**  
+> Extension Manifest: **v1.3.1** · Package: **v1.3.1** · **337 / 337 Tests Passing**  
 > Licensed under the [Business Source License 1.1](LICENSE) · Free for personal use and internal self-hosting · Converts to **MPL-2.0** on **November 30, 2030**.
 
 Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly in-line between the user and frontier AI web apps (ChatGPT, Claude, Gemini, Grok), intercepting prompt injection payloads, redacting private keys before submission, blocking destructive terminal execution, and displaying verified evidence badges on search results.

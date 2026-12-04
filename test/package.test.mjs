@@ -177,7 +177,7 @@ test('page health UI is bounded and internal diagnostics are not user-facing', a
 });
 
 test('it runs on the five supported AI web sites (including Mistral), still not on every site', () => {
-  assert.equal(manifest.version, '1.3.0');
+  assert.equal(manifest.version, '1.3.1');
   assert.deepEqual(manifest.content_scripts[0].matches, [
     'https://claude.ai/*',
     'https://chatgpt.com/*',

@@ -157,6 +157,17 @@ async function claimBrowserReplay(storage, nonce, envelopeId, expMs, now) {
   return true;
 }
 
+// A deferred wake (no live tab yet, tab busy, signed out) was never delivered,
+// so give its nonce/envelope back: the Spoke may retry the SAME signed envelope
+// until its exp. Delivered, failed and policy-denied wakes stay claimed.
+async function releaseBrowserReplay(storage, nonce, envelopeId) {
+  const raw = await storage.get(SPOKE_WAKE_REPLAYS_KEY);
+  const map = raw && typeof raw === 'object' ? { ...raw } : {};
+  delete map[`n:${nonce}`];
+  delete map[`e:${envelopeId}`];
+  await storage.set(SPOKE_WAKE_REPLAYS_KEY, map);
+}
+
 export async function getSpokeWakeSettings(storage) {
   const v = await storage.get(SPOKE_WAKE_SETTINGS_KEY);
   const s = v && typeof v === 'object' ? v : {};
@@ -212,6 +223,7 @@ export async function handleSpokeWakeEnvelope(storage, envelope, {
   const matchingTabs = tabs.filter((t) => settings.mailboxes[t.site] === claims.seatId);
   if (!matchingTabs.length) {
     await logNudge(storage, { now, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'deferred', reason: 'tab-unavailable' });
+    await releaseBrowserReplay(storage, claims.nonce, claims.envelopeId);
     return { ok: false, outcome: 'deferred', reason: 'tab-unavailable', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
   }
 
@@ -240,6 +252,7 @@ export async function handleSpokeWakeEnvelope(storage, envelope, {
       });
     } catch { answer = null; }
     if (!answer) {
+      await releaseBrowserReplay(storage, claims.nonce, claims.envelopeId);
       return { ok: false, outcome: 'deferred', reason: 'tab-unavailable', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
     }
     if (answer.ok) {
@@ -262,12 +275,14 @@ export async function handleSpokeWakeEnvelope(storage, envelope, {
     }
     if (answer.reason === 'busy' || answer.reason === 'browser-logged-out') {
       await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: 'deferred', reason: answer.reason });
+      await releaseBrowserReplay(storage, claims.nonce, claims.envelopeId);
       return { ok: false, outcome: 'deferred', reason: answer.reason, detail: answer.detail || '', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
     }
     await pauseSite(storage, site, now);
     await logNudge(storage, { now, site, tabId, mailbox: claims.seatId, cursor: claims.messageId, correlationId: claims.correlationId, outcome: answer.reason || 'failed', reason: answer.detail || '' });
     return { ok: false, outcome: 'failed', reason: answer.reason || 'failed', detail: answer.detail || '', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
   }
+  await releaseBrowserReplay(storage, claims.nonce, claims.envelopeId);
   return { ok: false, outcome: 'deferred', reason: 'tab-unavailable', correlationId: claims.correlationId, envelopeId: claims.envelopeId };
 }
 
