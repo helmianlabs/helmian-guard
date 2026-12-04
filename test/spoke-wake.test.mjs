@@ -150,3 +150,27 @@ test('Guard extension honors off-by-default, quiet hours, and defers when browse
   assert.equal(rLoggedOut.outcome, 'deferred');
   assert.equal(rLoggedOut.reason, 'browser-logged-out');
 });
+
+test('Troy ruling Dec 4: a wake carrying the letter subject and sender is accepted; the typed knock stays fixed', async () => {
+  const { privateKey, pinned } = makeKeypair();
+  const now = Date.UTC(2026, 11, 1, 15, 0, 30);
+  const env = await signWake(privateKey, pinned.keyId, { subject: 'AutoNudge knock test 2026-12-04', from: 'paul' });
+  const v = await verifyWakeEnvelopeBrowser(env, pinned, { now });
+  assert.equal(v.ok, true, v.error);
+  const long = await signWake(privateKey, pinned.keyId, { subject: 'x'.repeat(201) });
+  assert.equal((await verifyWakeEnvelopeBrowser(long, pinned, { now })).code, 'invalid-subject');
+  const body = await signWake(privateKey, pinned.keyId, { subject: 's', body: 'letter text' });
+  assert.equal((await verifyWakeEnvelopeBrowser(body, pinned, { now })).code, 'forbidden-fields');
+
+  const storage = memoryStorage();
+  await setNudgeSettings(storage, { enabled: true, sites: { 'chatgpt.com': true } });
+  await noteTab(storage, 7, 'chatgpt.com', now);
+  const sent = [];
+  await handleSpokeWakeEnvelope(storage, env, {
+    pinned, now, expectedTenantId: 'tenant-acme', expectedDeviceId: 'dev-pc-1',
+    sendToTab: async (tabId, msg) => { sent.push({ tabId, msg }); return { ok: true, reason: 'sent' }; },
+  });
+  assert.equal(sent.length, 1, 'the chatgpt tab is knocked once');
+  assert.equal(sent[0].tabId, 7);
+  for (const s of sent) assert.ok(!String(s.msg.text || '').includes('AutoNudge knock test'), 'subject never typed into the page');
+});

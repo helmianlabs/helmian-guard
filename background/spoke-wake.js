@@ -36,11 +36,14 @@ export const SPOKE_WAKE_REPLAYS_KEY = 'helmion.spoke.wake.replays';
 const MAX_WAKE_TTL_SECONDS = 300;
 const CLOCK_SKEW_SECONDS = 30;
 export const MAX_WAKE_ENVELOPE_BYTES = 2048;
+// Troy's ruling (Dec 4 2026): the knock carries the letter number, subject and sender.
+// The subject is a short plain string; Guard never types it into a page (the knock text stays fixed).
+export const MAX_WAKE_SUBJECT_CHARS = 200;
 
 const FORBIDDEN_FIELDS = new Set([
   'prompt', 'body', 'message', 'messages', 'history', 'transcript', 'context',
   'tools', 'toolcatalog', 'tool_catalog', 'catalog', 'systemprompt', 'system_prompt',
-  'content', 'subject', 'command', 'cmd',
+  'content', 'command', 'cmd',
   'shell', 'args', 'argv', 'script', 'code', 'secret', 'token',
   'apikey', 'api_key', 'password', 'authorization', 'env',
 ]);
@@ -111,6 +114,9 @@ export async function verifyWakeEnvelopeBrowser(envelope, pinned, {
       if (FORBIDDEN_FIELDS.has(k.toLowerCase())) {
         return { ok: false, code: 'forbidden-fields', error: `forbidden field in wake envelope: ${k}` };
       }
+    }
+    if (claims.subject != null && (typeof claims.subject !== 'string' || claims.subject.length > MAX_WAKE_SUBJECT_CHARS || /[\u0000-\u001f\u007f]/.test(claims.subject))) {
+      return { ok: false, code: 'invalid-subject', error: `subject must be a plain string of at most ${MAX_WAKE_SUBJECT_CHARS} characters` };
     }
     if (claims.aud !== WAKE_ENVELOPE_AUDIENCE) return { ok: false, code: 'wrong-audience', error: 'wrong wake audience' };
     if (claims.capability !== WAKE_CAPABILITY) return { ok: false, code: 'capability-escalation', error: 'wake capability must be wake.read' };
