@@ -29,7 +29,7 @@
       // 2026-11-12 (chatgpt.com/, signed out, Chromium 156): a plain
       // textarea[name="prompt"] (#mobile-composer-prompt) inside the composer form;
       // Send is button[aria-label="Send message"]. Signed-in DOM not re-checked.
-      composer: ['#prompt-textarea[contenteditable="true"]', 'div#prompt-textarea', 'textarea#prompt-textarea', 'form [data-composer-editor-host] textarea[name="prompt"]', 'textarea#mobile-composer-prompt'],
+      composer: ['div[contenteditable="true"][aria-label="Ask ChatGPT"]', 'div[contenteditable="true"][data-placeholder="Ask ChatGPT"]', '[aria-label="Ask ChatGPT"]', '#prompt-textarea[contenteditable="true"]', 'div#prompt-textarea', 'textarea#prompt-textarea', 'form [data-composer-editor-host] textarea[name="prompt"]', 'textarea#mobile-composer-prompt'],
       send: ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="Send prompt"]', 'button[aria-label*="Send" i]'],
     },
     'claude.ai': {
@@ -65,7 +65,7 @@
       send: ['button[aria-label="Submit"]', 'button[data-testid="submit-button"]'],
     },
     'gemini.google.com': {
-      composer: ['rich-textarea .ql-editor[contenteditable="true"]', '.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
+      composer: ['div[contenteditable="true"][aria-label="Enter a prompt for Gemini"]', 'div[contenteditable="true"][data-placeholder="Ask Gemini"]', '[aria-label="Enter a prompt for Gemini"]', 'rich-textarea .ql-editor[contenteditable="true"]', '.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
       send: ['button.send-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send" i]'],
     },
   };

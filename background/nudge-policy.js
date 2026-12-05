@@ -351,7 +351,7 @@ export async function forgetTab(storage, tabId) {
 export async function liveTabs(storage, now) {
   const v = await storage.get(NUDGE_TABS_KEY);
   const tabs = v && typeof v === 'object' ? v : {};
-  return Object.entries(tabs).filter(([, t]) => now - Number(t.at || 0) <= TAB_TTL_MS).map(([id, t]) => ({ tabId: Number(id), site: t.site }));
+  return Object.entries(tabs).filter(([, t]) => now - Number(t.at || 0) <= TAB_TTL_MS).sort(([, a], [, b]) => Number(b.at || 0) - Number(a.at || 0)).map(([id, t]) => ({ tabId: Number(id), site: t.site }));
 }
 
 /**
