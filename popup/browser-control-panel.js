@@ -106,10 +106,14 @@
       list.appendChild(li);
     });
     var b = res.bridge || {};
+    var sb = res.scribeBridge || {};
+    function bridgeLabel(name, bridge) {
+      if (bridge.connected) return name + ': connected.';
+      if (bridge.state === 'permission-missing') return name + ': native messaging permission missing.';
+      return name + ': waiting for its PC spoke' + (bridge.lastError ? ' (' + bridge.lastError + ')' : '') + '.';
+    }
     var state = !s.enabled ? 'Off.'
-      : b.connected ? 'On. Connected to Helmian Hands on this PC.'
-        : b.state === 'permission-missing' ? 'On, but Chrome has not granted the native messaging permission yet.'
-          : 'On, waiting for Helmian Hands on this PC' + (b.lastError ? ' (' + b.lastError + ')' : '') + '.';
+      : bridgeLabel('Helmian Hands', b) + ' ' + bridgeLabel('Scribe Hands', sb);
     statusEl.textContent = state + (s.enabled ? ' ' + (hosts.length ? hosts.filter(function (h) { return s.hosts[h].enabled; }).length + ' site(s) allowed.' : 'No sites allowed yet.') + (s.vaultFill ? ' Vault sign-in is on.' : '') : '');
   }
 
