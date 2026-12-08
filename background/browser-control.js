@@ -41,6 +41,11 @@
 //   - no vault entry for the site -> nothing is filled.
 
 export const BROWSER_NATIVE_HOST = 'com.helmian.browser';
+export const SCRIBE_BROWSER_NATIVE_HOST = 'com.scribe.browser';
+export const SCRIBE_BROWSER_MESSAGE_TYPES = Object.freeze({
+  command: 'scribe:browser-command', result: 'scribe:browser-result', hello: 'scribe:browser-hello',
+  credentialRequest: 'scribe:browser-credential-request', credential: 'scribe:browser-credential',
+});
 export const BROWSER_SETTINGS_KEY = 'helmian.browserControl.settings';
 export const BROWSER_COMMAND_TYPE = 'helmian:browser-command';
 export const BROWSER_RESULT_TYPE = 'helmian:browser-result';
@@ -466,6 +471,7 @@ async function fillLoginFromVault({ api, tab, host, entry, base, requestCredenti
  */
 export function createBrowserControlBridge(storage, {
   hostName = BROWSER_NATIVE_HOST,
+  messageTypes = null,
   connectNative = null,
   hasPermission = null,
   api = null,
@@ -475,6 +481,7 @@ export function createBrowserControlBridge(storage, {
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 } = {}) {
+  const types = { command: BROWSER_COMMAND_TYPE, result: BROWSER_RESULT_TYPE, hello: BROWSER_HELLO_TYPE, credentialRequest: BROWSER_CREDENTIAL_REQUEST_TYPE, credential: BROWSER_CREDENTIAL_TYPE, ...(messageTypes || {}) };
   let port = null;
   let state = 'disabled';
   let lastError = '';
@@ -511,7 +518,7 @@ export function createBrowserControlBridge(storage, {
       if (!id || credentialWaits.has(id)) { resolve({ ok: false, error: 'one credential per command' }); return; }
       const t = setTimer(() => { credentialWaits.delete(id); resolve({ ok: false, error: 'the Hands spoke did not answer in time' }); }, CREDENTIAL_WAIT_MS);
       credentialWaits.set(id, (reply) => { clearTimer(t); credentialWaits.delete(id); resolve(reply); });
-      try { p.postMessage({ type: BROWSER_CREDENTIAL_REQUEST_TYPE, id, site }); } catch (e) { credentialWaits.get(id)?.({ ok: false, error: 'the browser channel closed' }); }
+      try { p.postMessage({ type: types.credentialRequest, id, site }); } catch (e) { credentialWaits.get(id)?.({ ok: false, error: 'the browser channel closed' }); }
     });
   }
 
@@ -522,12 +529,12 @@ export function createBrowserControlBridge(storage, {
   }
 
   async function onCommand(p, msg) {
-    if (msg?.type === BROWSER_CREDENTIAL_TYPE) { onCredential(msg); return; }
-    if (!msg || msg.type !== BROWSER_COMMAND_TYPE) return;
+    if (msg?.type === types.credential) { onCredential(msg); return; }
+    if (!msg || msg.type !== types.command) return;
     lastCommandAt = new Date().toISOString();
     const deps = { ...(api ? { api } : {}), requestCredential: requestCredentialOn(p, msg.id) };
     const out = await handleBrowserCommand(storage, msg, deps);
-    try { p.postMessage({ type: BROWSER_RESULT_TYPE, id: msg.id ?? null, ...out }); } catch { /* port closed mid-command */ }
+    try { p.postMessage({ type: types.result, id: msg.id ?? null, ...out }); } catch { /* port closed mid-command */ }
   }
 
   async function sync() {
@@ -556,7 +563,7 @@ export function createBrowserControlBridge(storage, {
       state = 'connected';
       lastError = '';
       backoffMs = minBackoffMs;
-      try { p.postMessage({ type: BROWSER_HELLO_TYPE, version, protocol: 1 }); } catch { /* host gone; onDisconnect follows */ }
+      try { p.postMessage({ type: types.hello, version, protocol: 1 }); } catch { /* host gone; onDisconnect follows */ }
       return status();
     } catch (e) {
       port = null;

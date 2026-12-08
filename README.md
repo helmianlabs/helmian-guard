@@ -1,7 +1,7 @@
 # Helmian Guard Browser Extension 🛡️
 
 > **Universal Browser Extension for In-Line AI Defense & Provenance Inspection**  
-> Extension Manifest: **v1.3.1** · Package: **v1.3.1** · **337 / 337 Tests Passing**  
+> Extension Manifest: **v1.3.2** · Package: **v1.3.2** · **337 / 337 Tests Passing**  
 > Licensed under the [Business Source License 1.1](LICENSE) · Free for personal use and internal self-hosting · Converts to **MPL-2.0** on **November 30, 2030**.
 
 Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly in-line between the user and frontier AI web apps (ChatGPT, Claude, Gemini, Grok), intercepting prompt injection payloads, redacting private keys before submission, blocking destructive terminal execution, and displaying verified evidence badges on search results.
@@ -27,13 +27,13 @@ Helmian Guard runs locally in Chrome, Brave, Edge, and Firefox. It sits directly
 - **Destructive Execution Barrier:** Blocks dangerous terminal/shell execution (`rm -rf`, `DROP TABLE`, `git push --force`).
 - **Live Unsourced Claim Detection:** Flags hallucinated or ungrounded assertions in real-time model streaming responses.
 - **PC Approvals Doorbell:** Direct desktop doorbell window for approving or denying privileged agent actions.
-- **Browser control for Helmian Hands (1.2.0, off by default):** lets the Hands spoke on your PC drive this signed-in browser for your AI helpers. See [Browser control](#-browser-control-helmian-hands) below.
+- **Browser control for Helmian and Scribe Hands (1.2.0, off by default):** lets the Hands spoke on your PC drive this signed-in browser for your AI helpers. See [Browser control](#-browser-control-helmian-hands) below.
 
 ---
 
 ## 🖱️ Browser control (Helmian Hands)
 
-Guard 1.2.0 adds a separate channel, next to the AutoNudge doorbell and independent of it, that lets the Helmian Hands spoke on your PC use this browser through the Hands `browser_*` tools.
+Guard 1.2.0 adds a separate channel, next to the AutoNudge doorbell and independent of it, that lets the Helmian Hands or Scribe Hands spoke on your PC use this browser through their Hands `browser_*` tools. Scribe uses its own `com.scribe.browser` native host and `scribe:browser-*` message namespace; it does not share the Helmian spoke or session file.
 
 - **Off by default.** Turn it on in the popup under *Browser control*, then add each site the AIs may use (Chrome asks for that site's permission when you add it). Every other site is invisible to it: `browser_tabs` only names tabs on allowed sites.
 - **Reading needs no click:** list tabs, read a page (visible text, an interactive-element tree with selectors, or matching elements), wait for an element, picture the visible tab.
@@ -42,7 +42,7 @@ Guard 1.2.0 adds a separate channel, next to the AutoNudge doorbell and independ
 - **Several sites at once (1.3.0):** paste a comma- or newline-separated list into the box under *Allow site* and press *Allow all listed sites* (each entry is checked exactly like a single add; one bad entry adds nothing), or press *Add the 5 AI sites* (claude.ai, chatgpt.com, gemini.google.com, grok.com, chat.mistral.ai). Adding sites never turns browser control on.
 - **Never:** password, one-time-code or payment field values (not read, not typed into), cookies (no cookies permission), or credential-shaped text in anything returned (scrubbed). The one exception is vault sign-in below.
 - **Vault sign-in (1.3.0, its own switch, off by default):** with *Let AIs sign in from the vault* on, the Hands tool `browser_sign_in` can fill the login form of an allowed site that has an entry in the Helmian vault. Each fill waits for your Allow; Guard looks at the form first, then asks the spoke for the credential just-in-time over this same native channel (`helmian:browser-credential-request` / `helmian:browser-credential`), fills once, wipes its copy, and returns only which fields it filled. It never presses Sign in (that is a separate approved click), and it stops when the page shows a 2-step code prompt or a captcha so you finish those by hand. Passwords are never shown, saved, logged or returned, and no cookies are read or exported.
-- **Wiring:** native messaging host `com.helmian.browser` (installed with the Helmian spoke), message types `helmian:browser-command` / `helmian:browser-result`. Code: `background/browser-control.js`, `content/browser-page.js` (injected only on demand), `popup/browser-control-panel.js`.
+- **Wiring:** Helmian uses `com.helmian.browser` / `helmian:browser-*`; Scribe uses `com.scribe.browser` / `scribe:browser-*`. Each native host is registered separately and connects only to its own local spoke. Code: `background/browser-control.js`, `content/browser-page.js` (injected only on demand), `popup/browser-control-panel.js`.
 
 ---
 

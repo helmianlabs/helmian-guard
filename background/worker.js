@@ -70,6 +70,8 @@ import {
 import { scanProse, scanProseProvenance } from './claims.js';
 import {
   createBrowserControlBridge,
+  SCRIBE_BROWSER_NATIVE_HOST,
+  SCRIBE_BROWSER_MESSAGE_TYPES,
   getBrowserSettings,
   setBrowserSettings,
 } from './browser-control.js';
@@ -618,8 +620,10 @@ syncSpokeBridge();
 // Browser control (Hands browser_* tools): its own native host and settings,
 // separate from the AutoNudge doorbell above. Off until the user turns it on.
 const browserBridge = createBrowserControlBridge(ledger, { version: extensionVersion() });
+const scribeBrowserBridge = createBrowserControlBridge(ledger, { hostName: SCRIBE_BROWSER_NATIVE_HOST, messageTypes: SCRIBE_BROWSER_MESSAGE_TYPES, version: extensionVersion() });
 function syncBrowserBridge() {
-  browserBridge.sync().catch((error) => console.warn('[Helmion Guard] browser control bridge sync failed:', error && error.message));
+  browserBridge.sync().catch((error) => console.warn('[Helmian Guard] Helmian browser bridge sync failed:', error && error.message));
+  scribeBrowserBridge.sync().catch((error) => console.warn('[Helmian Guard] Scribe browser bridge sync failed:', error && error.message));
 }
 if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(syncBrowserBridge);
 if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(syncBrowserBridge);
@@ -918,7 +922,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { settings, bridge };
       };
       run()
-        .then(({ settings, bridge }) => sendResponse({ ok: true, settings, bridge }))
+        .then(({ settings, bridge, scribeBridge }) => sendResponse({ ok: true, settings, bridge, scribeBridge }))
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }
@@ -1020,7 +1024,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const run = async () => {
         const settings = Object.keys(patch).length ? await setBrowserSettings(ledger, patch) : await getBrowserSettings(ledger);
         const bridge = await browserBridge.sync();
-        return { settings, bridge };
+        const scribeBridge = await scribeBrowserBridge.sync();
+        return { settings, bridge, scribeBridge };
       };
       run()
         .then(({ settings, bridge }) => sendResponse({ ok: true, settings, bridge }))

@@ -15,6 +15,8 @@ import {
   BROWSER_CREDENTIAL_TYPE,
   BROWSER_HELLO_TYPE,
   BROWSER_RESULT_TYPE,
+  SCRIBE_BROWSER_NATIVE_HOST,
+  SCRIBE_BROWSER_MESSAGE_TYPES,
   allowEntryFor,
   createBrowserControlBridge,
   getBrowserSettings,
@@ -236,6 +238,36 @@ test('the bridge stays closed while off, connects to com.helmian.browser when on
   assert.equal(port.posted.filter((m) => m.type === BROWSER_RESULT_TYPE).length, 1);
   port.drop();
   assert.equal(bridge.status().state, 'disconnected');
+});
+
+test('the bridge can connect to Scribe independently with its own native host and message namespace', async () => {
+  const storage = await enabledStorage();
+  const opened = [];
+  let port;
+  const bridge = createBrowserControlBridge(storage, {
+    hostName: SCRIBE_BROWSER_NATIVE_HOST,
+    messageTypes: SCRIBE_BROWSER_MESSAGE_TYPES,
+    connectNative: (name) => { opened.push(name); port = fakePort(); return port; },
+    hasPermission: async () => true,
+    api: fakeApi({ tabs: TABS }),
+    version: '1.3.2',
+    setTimer: () => 1, clearTimer: () => {},
+  });
+  const status = await bridge.sync();
+  assert.equal(status.connected, true);
+  assert.deepEqual(opened, ['com.scribe.browser']);
+  assert.equal(port.posted[0].type, 'scribe:browser-hello');
+  port.emit({ type: 'scribe:browser-command', id: 's1', op: 'tabs' });
+  await new Promise((r) => setTimeout(r, 10));
+  const result = port.posted.find((m) => m.type === 'scribe:browser-result');
+  assert.equal(result.id, 's1');
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(result.result.tabs.map((t) => t.host), ['example.com', 'x.com']);
+  port.emit({ type: 'helmian:browser-command', id: 'wrong', op: 'tabs' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(port.posted.filter((m) => m.type === 'scribe:browser-result').length, 1,
+    'Scribe channel ignores Helmian protocol messages');
+  bridge.disconnect();
 });
 
 test('the bridge does not connect without the nativeMessaging permission', async () => {
