@@ -687,3 +687,57 @@ test('validate: fill_login takes only a tab and the approved site (never a passw
   assert.deepEqual(validateCommand('fill_login', { tabId: 3, site: 'x.com', password: 'nope' }), { tabId: 3, site: 'x.com' });
   assert.throws(() => validateCommand('fill_login', { tabId: 3 }), /site is required/);
 });
+
+test('type: optional submit / pressEnter is off by default and passed to the page when true', async () => {
+  const storage = await enabledStorage();
+  const api = fakeApi({ tabs: TABS });
+  const base = { tabId: 2, site: 'x.com', selector: '#box', text: 'hi' };
+  assert.equal(validateCommand('type', base).submit, undefined);
+  assert.equal(validateCommand('type', { ...base, pressEnter: true }).submit, true);
+  assert.throws(() => validateCommand('type', { ...base, submit: 1 }), /submit must be a boolean/);
+  await handleBrowserCommand(storage, { op: 'type', approval: APPROVAL, args: base }, { api });
+  await handleBrowserCommand(storage, { op: 'type', approval: APPROVAL, args: { ...base, submit: true } }, { api });
+  assert.equal(api.calls[0][3].submit, false);
+  assert.equal(api.calls[1][3].submit, true);
+});
+
+test('navigate: an allowed host passes with a complex query string; a disallowed host is still refused', async () => {
+  const storage = await enabledStorage(['x.com', 'example.com', 'linkedin.com']);
+  const api = fakeApi({ tabs: TABS });
+  const url = 'https://www.linkedin.com/search/results/people/?keywords=dairy%20logistics&origin=GLOBAL_SEARCH_HEADER';
+  const ok = await handleBrowserCommand(storage, { op: 'navigate', approval: APPROVAL, args: { url } }, { api });
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(ok.result.opened, url);
+  const bad = await handleBrowserCommand(storage, { op: 'navigate', approval: APPROVAL, args: { url: 'https://evil.example.net/search?keywords=dairy%20logistics&origin=X' } }, { api });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /not on Guard's browser-control allowlist/);
+});
+
+test('page: submit after typing presses Enter and requestSubmit on the form; default does neither', async () => {
+  const q = new El('input', { id: 'q', type: 'text' });
+  const form = new El('form', { id: 'search' }, [q]);
+  form.submitted = 0;
+  form.requestSubmit = () => { form.submitted += 1; };
+  const loose = new El('input', { id: 'loose', type: 'text' });
+  const body = new El('body', {}, [form, loose]);
+  const page = await loadPageScript(makePage(body));
+
+  const plain = page.type({ selector: '#q', text: 'dairy logistics' });
+  assert.equal(plain.ok, true, plain.error);
+  assert.equal(plain.pressedEnter, undefined);
+  assert.deepEqual(q.events.filter((e) => /key/.test(e)), []);
+  assert.equal(form.submitted, 0);
+
+  const sent = page.type({ selector: '#q', text: 'dairy logistics', submit: true });
+  assert.equal(sent.ok, true, sent.error);
+  assert.equal(sent.pressedEnter, true);
+  assert.equal(sent.submitted, true);
+  assert.deepEqual(q.events.filter((e) => /key/.test(e)), ['keydown', 'keypress', 'keyup']);
+  assert.equal(form.submitted, 1);
+
+  const noForm = page.type({ selector: '#loose', text: 'x', submit: true });
+  assert.equal(noForm.ok, true, noForm.error);
+  assert.equal(noForm.pressedEnter, true);
+  assert.equal(noForm.submitted, false);
+  assert.deepEqual(loose.events.filter((e) => /key/.test(e)), ['keydown', 'keypress', 'keyup']);
+});
