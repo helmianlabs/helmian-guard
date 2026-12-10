@@ -261,11 +261,17 @@ export function validateCommand(op, args = {}) {
         tabId: int(a.tabId, 'tabId'), site: text(a.site, 'site', 253), selector: text(a.selector, 'selector', 500),
         label: text(a.label, 'label', 200), ...(a.postText != null ? { postText: text(a.postText, 'postText', MAX_TYPE) } : {}),
       };
-    case 'type':
+    case 'type': {
+      for (const key of ['submit', 'pressEnter']) {
+        if (a[key] != null && typeof a[key] !== 'boolean') throw new CommandError(`${key} must be a boolean`);
+      }
+      if (a.submit != null && a.pressEnter != null && a.submit !== a.pressEnter) throw new CommandError('submit and pressEnter disagree; pass one of them');
+      const submit = a.submit === true || a.pressEnter === true;
       return {
         tabId: int(a.tabId, 'tabId'), site: text(a.site, 'site', 253), selector: text(a.selector, 'selector', 500),
-        text: text(a.text, 'text', MAX_TYPE), ...(a.clear === true ? { clear: true } : {}),
+        text: text(a.text, 'text', MAX_TYPE), ...(a.clear === true ? { clear: true } : {}), ...(submit ? { submit: true } : {}),
       };
+    }
     case 'fill_login':
       return { tabId: int(a.tabId, 'tabId'), site: text(a.site, 'site', 253) };
     default:
@@ -407,7 +413,7 @@ export async function handleBrowserCommand(storage, msg, { api = chromeBrowserAp
         return { ok: true, result: scrubDeep({ ...base, ...r }) };
       }
       case 'type': {
-        const r = await api.runInPage(tab.id, 'type', { selector: args.selector, text: args.text, clear: args.clear === true });
+        const r = await api.runInPage(tab.id, 'type', { selector: args.selector, text: args.text, clear: args.clear === true, submit: args.submit === true });
         if (!r?.ok) return { ok: false, error: r?.error || 'type failed' };
         return { ok: true, result: scrubDeep({ ...base, ...r }) };
       }

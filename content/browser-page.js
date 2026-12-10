@@ -433,7 +433,21 @@
       fire(el, 'input', { inputType: 'insertText', data: text });
       fire(el, 'change');
     }
-    return { ok: true, typed: text.length, field: { role: roleOf(el), name: nameOf(el), selector: o.selector } };
+    var submitted = false;
+    if (o.submit === true) {
+      // Optional (default off): press Enter on the field, then submit the form it is in.
+      var Keyboard = typeof root.KeyboardEvent === 'function' ? root.KeyboardEvent : root.Event;
+      ['keydown', 'keypress', 'keyup'].forEach(function (kind) {
+        try {
+          el.dispatchEvent(new Keyboard(kind, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }));
+        } catch (e) { /* best effort */ }
+      });
+      var form = el.form || (typeof el.closest === 'function' ? el.closest('form') : null);
+      if (form && typeof form.requestSubmit === 'function') {
+        try { form.requestSubmit(); submitted = true; } catch (e) { submitted = false; }
+      }
+    }
+    return { ok: true, typed: text.length, field: { role: roleOf(el), name: nameOf(el), selector: o.selector }, ...(o.submit === true ? { pressedEnter: true, submitted: submitted } : {}) };
   }
 
   root.__helmianBrowserPage = {
