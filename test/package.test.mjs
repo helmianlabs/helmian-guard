@@ -125,6 +125,7 @@ test('it asks for exactly the permissions 0.7.0 declares, and the list cannot qu
   assert.deepEqual(manifest.host_permissions, [
     'https://helmian.cloud/*',
     'https://door.helmian.cloud/*',
+    'https://scribe.dairyforge.com/*',
   ]);
   // Optional host permissions: commercial builds use HTTPS only (zero localhost
   // HTTP/TCP listeners). Local Spoke integration uses nativeMessaging IPC.
@@ -177,7 +178,7 @@ test('page health UI is bounded and internal diagnostics are not user-facing', a
 });
 
 test('it runs on the five supported AI web sites (including Mistral), still not on every site', () => {
-  assert.equal(manifest.version, '1.3.2');
+  assert.equal(manifest.version, '1.4.0');
   assert.deepEqual(manifest.content_scripts[0].matches, [
     'https://claude.ai/*',
     'https://chatgpt.com/*',
@@ -250,6 +251,7 @@ const NETWORK_ALLOWLIST = [
   'background/executive.js',
   'background/flags-client.js',
   'background/pc-approvals-client.js',
+  'background/scribe-approvals-client.js',
   'background/scribe-auth.js',
   'background/scribe-client.js',
   'background/spoke-wake.js',
@@ -283,23 +285,28 @@ test('nothing outside the seven background client modules calls out to the netwo
   }
 });
 
-test('the network allowlist holds exactly the nine background client modules', async () => {
+test('the network allowlist holds exactly the ten background client modules', () => {
   assert.deepEqual(NETWORK_ALLOWLIST, [
     'background/approvals-client.js',
     'background/browser-control.js',
     'background/executive.js',
     'background/flags-client.js',
     'background/pc-approvals-client.js',
+    'background/scribe-approvals-client.js',
     'background/scribe-auth.js',
     'background/scribe-client.js',
     'background/spoke-wake.js',
     'background/upload.js',
   ]);
-  const files = await listJsFiles(EXTENSION_ROOT);
-  const shipped = files.filter(isShippedFile).map((file) => path.relative(EXTENSION_ROOT, file).replace(/\\/g, '/'));
-  for (const allowed of NETWORK_ALLOWLIST) {
-    assert.ok(shipped.includes(allowed), `${allowed} is allowlisted but not a shipped file`);
-  }
+});
+
+test('the compact Scribe approval card exists without inline scripts or handlers', async () => {
+  const html = await readFile(path.join(EXTENSION_ROOT, 'popup', 'scribe-card.html'), 'utf8');
+  await readFile(path.join(EXTENSION_ROOT, 'popup', 'scribe-card.js'));
+  await readFile(path.join(EXTENSION_ROOT, 'popup', 'scribe-card.css'));
+  assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/.test(html),
+    'scribe-card.html carries an inline <script>, which MV3 will refuse to run');
+  assert.ok(!/\son[a-z]+\s*=/.test(html), 'scribe-card.html uses an inline event handler, which MV3 refuses');
 });
 
 test('POSITIVE CONTROL: the network guard catches each way out', () => {

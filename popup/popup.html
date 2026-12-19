@@ -27,10 +27,23 @@
     <p class="muted">The approvals window stays open while you read and decide; closing it decides nothing.</p>
   </section>
 
+  <section id="scribeApprovals" aria-live="polite">
+    <h2>Scribe approvals</h2>
+    <p class="muted">Actions your AIs requested through Scribe (scribe.dairyforge.com). Sign in once here so you never need to keep the approvals tab open.</p>
+    <div id="scribeApprovalsSignIn">
+      <label class="row">Scribe approvals passphrase <input id="scribeApprovalsPassphrase" type="password" autocomplete="off" placeholder="Your Scribe passphrase"></label>
+      <div class="actions">
+        <button id="scribeApprovalsSignInBtn" type="button">Sign in to Scribe approvals</button>
+      </div>
+    </div>
+    <p id="scribeApprovalsStatus" class="muted" role="status"></p>
+    <ul id="scribeApprovalsList" class="alerts"></ul>
+  </section>
+
   <section id="approvals" aria-live="polite">
     <h2>Helmian approvals</h2>
     <p class="muted">Actions your AIs take through Helmian wait for your decision here. Nothing runs until you approve it.</p>
-    <div id="approvalsSignIn">
+    <div id="approvalsSignIn" hidden>
       <label class="row">Helmian passphrase <input id="approvalsPassphrase" type="password" autocomplete="off" placeholder="Your Helmian passphrase"></label>
       <div class="actions">
         <button id="approvalsSignInBtn" type="button">Sign in to approvals</button>
@@ -157,22 +170,44 @@
 
   <section id="browserControl" aria-live="polite">
     <h2>Browser control (for your AI helpers)</h2>
-    <p class="muted">Lets your AIs, through Helmian Hands or Scribe Hands on this PC, read pages and work sites you list here, in this signed-in browser. Off by default. Reading needs no click; every click, typing, tab switch or page change waits for your Allow in the approval window, and anything that posts shows the site and the exact text first. Guard never reads or types passwords, codes or card numbers, and never touches cookies.</p>
+    <p class="muted">Lets your AIs, through Helmian Hands or Scribe Hands on this PC, read pages and work websites in this signed-in browser. Off by default. Guard never reads or types passwords, codes or card numbers, and never touches cookies.</p>
     <label class="row"><input id="bcEnabled" type="checkbox"> Turn on browser control</label>
-    <div class="row">
-      <input id="bcHost" type="text" autocomplete="off" spellcheck="false" placeholder="Add a site, e.g. x.com">
-      <button id="bcAdd" type="button">Allow site</button>
+    <label class="row">Site access mode
+      <select id="bcMode">
+        <option value="allowlist">Allow-List (only sites listed below)</option>
+        <option value="denylist">Deny-List (all HTTPS sites except blocked)</option>
+      </select>
+    </label>
+
+    <div id="bcAllowPanel">
+      <div class="row">
+        <input id="bcHost" type="text" autocomplete="off" spellcheck="false" placeholder="Add a site, e.g. x.com">
+        <button id="bcAdd" type="button">Allow site</button>
+      </div>
+      <div class="row">
+        <textarea id="bcBulk" rows="3" autocomplete="off" spellcheck="false" placeholder="Add several sites at once: one per line or separated by commas, e.g. x.com, linkedin.com"></textarea>
+        <button id="bcBulkAdd" type="button">Allow all listed sites</button>
+      </div>
+      <div class="row">
+        <button id="bcPresetAI" type="button" title="claude.ai, chatgpt.com, gemini.google.com, grok.com, chat.mistral.ai">Add the 5 AI sites</button>
+      </div>
+      <ul id="bcHosts" class="alerts"></ul>
     </div>
-    <div class="row">
-      <textarea id="bcBulk" rows="3" autocomplete="off" spellcheck="false" placeholder="Add several sites at once: one per line or separated by commas, e.g. x.com, linkedin.com"></textarea>
-      <button id="bcBulkAdd" type="button">Allow all listed sites</button>
+
+    <div id="bcDenyPanel" hidden>
+      <p class="muted">All HTTPS sites are open EXCEPT the blocked sites below (banking, password vaults, crypto, and government portals are blocked by default).</p>
+      <div class="row">
+        <input id="bcDenyHost" type="text" autocomplete="off" spellcheck="false" placeholder="Block a site, e.g. mybank.com">
+        <button id="bcDenyAdd" type="button">Block site</button>
+      </div>
+      <div class="row">
+        <button id="bcDenyReset" type="button">Restore default blocked sites</button>
+      </div>
+      <ul id="bcDeniedHosts" class="alerts"></ul>
     </div>
-    <div class="row">
-      <button id="bcPresetAI" type="button" title="claude.ai, chatgpt.com, gemini.google.com, grok.com, chat.mistral.ai">Add the 5 AI sites</button>
-    </div>
-    <ul id="bcHosts" class="alerts"></ul>
+
     <label class="row"><input id="bcVaultFill" type="checkbox"> Let AIs sign in from the vault (off by default)</label>
-    <p class="muted">Only for sites listed above that also have an entry in your Helmian vault. Each sign-in waits for your Allow, fills the login form only, never presses Sign in, and stops at 2-step codes and captchas for you to finish. Passwords come straight from the vault for that one fill and are never shown, saved or logged.</p>
+    <p class="muted">Only for allowed sites that also have an entry in your Helmian vault. Each sign-in waits for your Allow, fills the login form only, never presses Sign in, and stops at 2-step codes and captchas for you to finish.</p>
     <p id="bcStatus" class="muted" role="status"></p>
   </section>
 

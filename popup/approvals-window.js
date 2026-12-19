@@ -1,26 +1,8 @@
-// The approvals window: the careful surface for PC approvals (approvals
-// pop-up build, Bite 5).
-//
-// The toolbar pop-up is the quick road; this window is the one that can
-// be read properly. It stays open while Sam clicks elsewhere, shows the
-// whole of each ask (who is asking, the reason, when it was asked, how
-// long is left, counting down), and decides through the same worker
-// messages the pop-up uses, so the client, the decide path and its
-// refresh-confirmation rule are shared, never duplicated. This page
-// holds no state of its own beyond what is on screen, keeps no list
-// anywhere, and closing it decides nothing: anything not decided stays
-// waiting, and the next open re-reads the list from the server.
-//
-// Approve is a two-step tap here, as the plan sets: the first tap turns
-// the block into a confirmation naming what will be approved and that
-// the decision is recorded with Sam's name; only Confirm sends it.
-// Deny is one tap, the safe direction, as on the web page. There is no
-// approve-all and no bulk action of any kind. A decision reads as done
-// only when the refreshed view the worker returns no longer carries
-// the item; a failure shows one plain line and leaves the item waiting.
+// The approvals window: unified surface for PC approvals (Executive Guard)
+// and Scribe approvals (scribe.dairyforge.com).
 //
 // Plain script, no bundler, no dependency, everything written with
-// textContent, never raw HTML: the same habits as popup.js.
+// textContent, never raw HTML.
 
 const $ = (id) => document.getElementById(id);
 
@@ -37,8 +19,6 @@ function ask(type, payload) {
   });
 }
 
-// The countdown reads the expiry on the item itself, never a lifetime
-// this page invents; the shape is the pop-up's own ("expires in 2h 14m").
 function expiresInText(expiresAt, now) {
   if (!expiresAt) return '';
   const ms = Date.parse(expiresAt) - now;
@@ -138,9 +118,6 @@ function windowRow(item) {
   sum.textContent = item.summary || 'Action';
   li.appendChild(sum);
 
-  // Who is asking: the tool and the site, where the server provides
-  // them. (The client's view drops the device id on purpose; see
-  // background/pc-approvals-client.js.)
   const who = [];
   if (item.tool) who.push(item.tool);
   if (item.site) who.push(item.site);
@@ -211,8 +188,6 @@ function renderWindow(r) {
       : `${view.count} waiting for your decision`;
   updated.textContent = when ? `Last updated ${when}.` : '';
 
-  // A stale list is labelled with the time OF the list, in the plan's
-  // words, never presented as current.
   if (view.stale) {
     banner.hidden = false;
     const staleLine = when ? `Showing the last list from ${when}.` : 'Showing the last list.';
@@ -253,16 +228,115 @@ async function decideFromWindow(id, verdict, buttons) {
   renderWindow(r);
 }
 
+// ─── Scribe approvals in the same window ───────────────────────────────────
+function scribeWindowRow(item) {
+  const li = document.createElement('li');
+  li.className = 'alert approval-row';
+
+  const sum = document.createElement('div');
+  sum.className = 'approval-sum';
+  sum.textContent = item.summary || 'Action';
+  li.appendChild(sum);
+
+  if (item.meta) {
+    const meta = document.createElement('div');
+    meta.className = 'matched';
+    meta.textContent = item.meta;
+    li.appendChild(meta);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const buttons = [];
+  const approve = document.createElement('button');
+  approve.type = 'button';
+  approve.className = 'approve-btn';
+  approve.textContent = 'Approve';
+  buttons.push(approve);
+  let always = null;
+  if (item.canAlwaysAllow !== false) {
+    always = document.createElement('button');
+    always.type = 'button';
+    always.className = 'always-btn';
+    always.textContent = 'Always approve';
+    buttons.push(always);
+  }
+  const deny = document.createElement('button');
+  deny.type = 'button';
+  deny.className = 'danger-btn';
+  deny.textContent = 'Deny';
+  buttons.push(deny);
+  approve.addEventListener('click', () => decideScribeFromWindow(item.id, 'approve', buttons));
+  if (always) always.addEventListener('click', () => decideScribeFromWindow(item.id, 'always-allow', buttons));
+  deny.addEventListener('click', () => decideScribeFromWindow(item.id, 'deny', buttons));
+  actions.appendChild(approve);
+  if (always) actions.appendChild(always);
+  actions.appendChild(deny);
+  li.appendChild(actions);
+  return li;
+}
+
+function renderScribeWindow(r) {
+  const section = $('scribeWindowSection');
+  const signInBox = $('scribeWindowSignIn');
+  const status = $('scribeWindowStatus');
+  const list = $('scribeWindowList');
+  if (!section || !status || !list) return;
+  list.textContent = '';
+
+  if (!r || (!r.ok && !r.view)) {
+    if (signInBox) signInBox.hidden = false;
+    status.textContent = (r && r.error) || 'Scribe approvals could not be loaded.';
+    return;
+  }
+  const view = r.view || {};
+  if (view.session !== 'in') {
+    if (signInBox) signInBox.hidden = false;
+    status.textContent = view.lastError || 'Sign in with your Scribe passphrase to see waiting Scribe actions.';
+    return;
+  }
+  if (signInBox) signInBox.hidden = true;
+  for (const item of view.items || []) list.appendChild(scribeWindowRow(item));
+  if (r.error) status.textContent = r.error;
+  else if (view.state === 'unavailable') status.textContent = view.lastError || 'Scribe approvals are unavailable right now.';
+  else if (view.flash) status.textContent = view.flash;
+  else if ((view.items || []).length === 0) status.textContent = 'Nothing is waiting for a Scribe decision.';
+  else status.textContent = `${view.count} Scribe approval(s) waiting for your decision.`;
+}
+
+async function decideScribeFromWindow(id, verdict, buttons) {
+  for (const b of buttons || []) b.disabled = true;
+  const r = await ask('helmion:scribe-approvals-decide', { id, verdict });
+  renderScribeWindow(r);
+}
+
+async function refreshScribeWindow(force) {
+  if (!$('scribeWindowSection')) return;
+  renderScribeWindow(await ask('helmion:scribe-approvals-view', { options: { force: force === true } }));
+}
+
+if ($('scribeWindowSignInBtn')) {
+  $('scribeWindowSignInBtn').addEventListener('click', async () => {
+    const field = $('scribeWindowPassphrase');
+    const passphrase = field ? field.value : '';
+    if (!passphrase) { $('scribeWindowStatus').textContent = 'Type your Scribe passphrase first.'; return; }
+    if (field) field.value = '';
+    $('scribeWindowStatus').textContent = 'Signing in…';
+    renderScribeWindow(await ask('helmion:scribe-approvals-signin', { passphrase }));
+  });
+}
+if ($('scribeWindowPassphrase')) {
+  $('scribeWindowPassphrase').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && $('scribeWindowSignInBtn')) $('scribeWindowSignInBtn').click();
+  });
+}
+
 async function refreshWindow(force) {
   outcomeLine = '';
   renderWindow(await ask('helmion:pc-approvals-view', { options: { force: force === true } }));
+  refreshScribeWindow(force);
 }
 
-// The countdown tick: once a second, in place, from each item's own
-// expiresAt. The moment an item passes its expiry on screen it is
-// marked expired and its buttons go away; the window never attempts a
-// decision on it (the worker's decide path stays the authority, and its
-// expired/already-decided answers stand if a tap raced the tick).
 function tickCountdowns() {
   const now = Date.now();
   for (const row of liveRows.values()) {

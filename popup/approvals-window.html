@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Helmian Guard: PC approvals</title>
+  <title>Helmian Guard: Approvals</title>
   <link rel="stylesheet" href="popup.css" />
   <link rel="stylesheet" href="approvals-window.css" />
 </head>
@@ -20,6 +20,20 @@
   <div class="actions">
     <button id="windowSignInBtn" type="button" hidden>Sign in to Helmian</button>
   </div>
+
+  <section id="scribeWindowSection" aria-live="polite">
+    <h2>Scribe approvals</h2>
+    <p class="muted">Actions your AIs requested through Scribe (scribe.dairyforge.com).</p>
+    <div id="scribeWindowSignIn" hidden>
+      <label class="row">Scribe passphrase <input id="scribeWindowPassphrase" type="password" autocomplete="off" placeholder="Your Scribe passphrase"></label>
+      <div class="actions">
+        <button id="scribeWindowSignInBtn" type="button">Sign in to Scribe approvals</button>
+      </div>
+    </div>
+    <p id="scribeWindowStatus" class="muted" role="status"></p>
+    <ul id="scribeWindowList" class="alerts"></ul>
+  </section>
+
   <p class="muted">Closing this window decides nothing. Anything you do not decide stays waiting.</p>
 
   <script src="approvals-window.js"></script>

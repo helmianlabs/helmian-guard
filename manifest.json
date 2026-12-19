@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Helmian Guard",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "Catches destructive commands, keeps secrets out of AI chats, flags evasive, leaky or harmful replies, and keeps a durable local log of every flag.",
   "permissions": [
     "storage",
@@ -11,7 +11,8 @@
   ],
   "host_permissions": [
     "https://helmian.cloud/*",
-    "https://door.helmian.cloud/*"
+    "https://door.helmian.cloud/*",
+    "https://scribe.dairyforge.com/*"
   ],
   "background": {
     "service_worker": "background/worker.js",

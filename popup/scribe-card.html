@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Scribe Approval</title>
+  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="scribe-card.css" />
+</head>
+<body>
+  <header class="card-head">
+    <span class="card-title">Scribe approval waiting</span>
+    <span id="cardCount" class="card-pill" hidden></span>
+  </header>
+
+  <main id="cardBody" class="card-body" aria-live="polite">
+    <div id="cardSummary" class="card-summary">Loading waiting request…</div>
+    <div id="cardMeta" class="card-meta"></div>
+    <p id="cardStatus" class="card-status" role="status"></p>
+  </main>
+
+  <footer id="cardActions" class="card-actions">
+    <button id="cardApproveBtn" type="button" class="approve-btn">Approve</button>
+    <button id="cardAlwaysBtn" type="button" class="always-btn">Always approve</button>
+    <button id="cardDenyBtn" type="button" class="danger-btn">Deny</button>
+  </footer>
+
+  <script src="scribe-card.js"></script>
+</body>
+</html>
