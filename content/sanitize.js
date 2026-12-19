@@ -32,7 +32,6 @@
     { type: 'secret_assignment', category: 'secret', pattern: /((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password|passwd|pwd|passcode|passphrase|secret|token)\s*[:=]\s*)(["']?)([^\s,;"']{4,})\2/gi, keepPrefix: true },
     // "my password is hunter2": prose, so the value must look like a secret (see looksSecret).
     { type: 'secret_assignment', category: 'secret', pattern: SAID_IS, keepPrefix: true, prose: true },
-    { type: 'email', category: 'pii', pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi },
     { type: 'ssn', category: 'pii', pattern: /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g },
     // "SSN 123 45 6789" / "SSN#123456789": only with the label, since bare 9 digits are everywhere.
     { type: 'ssn', category: 'pii', pattern: /(\b(?:SSN|social security(?: number| no\.?)?)\s*[:#]?\s*)()((?!000|666|9\d\d)\d{3}\s?(?!00)\d{2}\s?(?!0000)\d{4})\b/gi, keepPrefix: true },
@@ -72,7 +71,6 @@
     // re_lower_snake_case_identifier is code, not a Resend key (those carry digits or capitals).
     if (rule.type === 'api_key' && /^re_[a-z_]+$/.test(value)) return true;
     if (PLACEHOLDER.test(value)) return true;
-    if (rule.type === 'email' && /@(?:example\.(?:com|org|net)|test\.com|domain\.com)$/i.test(value)) return true;
     if (rule.type === 'phone' && /\(?555\)?[ .-]\d{3}/.test(value)) return true;
     if (rule.type === 'ipv4' && PRIVATE_IP.test(value)) return true;
     if (rule.type === 'ipv4' && /^\d+\.\d+\.\d+\.\d+$/.test(value) && /^(?:\d\.){3}\d$/.test(value)) return true; // 1.2.3.4-style versions

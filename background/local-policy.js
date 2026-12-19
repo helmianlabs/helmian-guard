@@ -17,7 +17,7 @@ export const LOCAL_RULES = Object.freeze([
     reason: 'This could permanently erase files, data or a device. A human must approve it.' },
   { id: 'injection-needs-approval', kinds: ['prompt.send', 'prompt.paste', 'agent.tool'], anySignal: ['injection:override'], verdict: 'ask',
     reason: 'This message tries to override the assistant\'s instructions. A human must approve it.' },
-  { id: 'personal-info-needs-approval', kinds: ['prompt.send', 'prompt.paste'], anySignal: ['pii:email', 'pii:phone', 'pii:ipv4'], verdict: 'ask',
+  { id: 'personal-info-needs-approval', kinds: ['prompt.send', 'prompt.paste'], anySignal: ['pii:phone', 'pii:ipv4'], verdict: 'ask',
     reason: 'Personal contact details would be sent to an AI.' },
   { id: 'blocked-hosts', kinds: ['network.request'], anySignal: ['host:denylisted'], verdict: 'deny', reason: 'This host is on the deny list.' },
   { id: 'clean-prompt', kinds: ['prompt.send', 'prompt.paste', 'code.reveal'], noSignals: true, verdict: 'allow', reason: 'No risk signals.' },
