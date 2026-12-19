@@ -127,11 +127,13 @@ export function parseApprovalsPage(html) {
     const csrf = chunk.match(/<input type="hidden" name="csrf" value="([^"]*)" \/>/);
     const sum = chunk.match(/<div class="sum">([\s\S]*?)<\/div>/);
     const meta = chunk.match(/<div class="meta">([\s\S]*?)<\/div>/);
+    const canAlwaysAllow = /value=["']always-allow["']/i.test(chunk);
     approvals.push({
       id: decodeURIComponent(form[1]),
       summary: sum ? textOf(sum[1]) : 'Action',
       meta: meta ? textOf(meta[1]) : '',
       csrf: csrf ? csrf[1] : '',
+      canAlwaysAllow,
     });
   }
   if (approvals.length > 0 || /<p class="empty">/.test(page)) {

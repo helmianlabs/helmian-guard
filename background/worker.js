@@ -1,27 +1,9 @@
 // The extension's background service worker.
 //
-// It exists because the checking has to happen somewhere that can load ES
-// modules, and a Chrome content script cannot. The worker imports the copied
-// Helmion modules and answers three messages:
-//
-//   helmion:scan    code blocks in, per-block destructive-command verdicts out
-//   helmion:claims  prose in, per-passage unsourced-claim findings out
-//   helmion:badge   set the toolbar badge for the tab that asked
-//
-// THE BADGE BELONGS TO helmion:scan ALONE. A red count means somebody handed
-// Sam a command that would destroy something. Unsourced claims are advisory,
-// they are wrong often enough that their own source file lists the ways, and
-// letting them light the same indicator would teach him to ignore it. They are
-// drawn beside the sentence they are about and nowhere else.
-//
-// Nothing here touches the network and nothing here calls a model. Phase 1 is a
-// regular expression run against text, on this machine, and that is all.
-//
-// It is also the seam for later phases: when the local model verifier arrives,
-// it plugs in here and the content script does not change. The claim detector's
-// own two-stage design expects exactly that — every finding it returns carries
-// `needsLookup` and the extracted referent so a stage two can check ONE claim
-// instead of a whole reply.
+// Coordinates local prompt/code scanning, claim detection, Executive Guard
+// verification, unified approvals (PC Executive Guard + Scribe Door + Helmian
+// Door), Scribe doorbell/AutoNudge, and dual-channel Browser Control
+// (com.helmian.browser + com.scribe.browser).
 
 import { scanBlocks } from './scan.js';
 import {
@@ -49,6 +31,15 @@ import {
   setApprovalsBadgeOwned,
   signInToApprovals,
 } from './approvals-client.js';
+import {
+  SCRIBE_APPROVALS_ALARM,
+  badgeTextFor as scribeApprovalsBadgeText,
+  decideScribeApproval,
+  getScribeApprovalsState,
+  pollScribeApprovals,
+  scribeApprovalsView,
+  signInToScribeApprovals,
+} from './scribe-approvals-client.js';
 import {
   PC_APPROVALS_ALARM,
   badgeTextFor as pcBadgeText,
@@ -130,8 +121,6 @@ function browserFamily() {
 // A message from one of this extension's own content scripts (in a tab).
 function isFromOwnContentScript(sender) {
   if (!sender || !sender.tab || sender.id !== chrome.runtime.id) return false;
-  // An extension page opened in a tab also has sender.tab; a content script's
-  // sender.url is the web page's.
   try {
     return !String(sender.url || '').startsWith(chrome.runtime.getURL(''));
   } catch {
@@ -192,21 +181,10 @@ function setBadge(tabId, info) {
     chrome.action.setBadgeText({ tabId, text: '' });
     chrome.action.setTitle({ tabId, title: 'Helmion Guard is watching this page' });
   } catch (error) {
-    // A tab that closed mid-flight is not a failure worth surfacing.
     console.warn('[Helmion Guard] badge update failed:', error.message);
   }
 }
 
-// Three messages hand back, or destroy, the whole conversation ledger — the
-// excerpts of the user's chats this extension keeps as evidence. Everything else
-// here is stateless pattern-matching on text the caller already had.
-//
-// manifest.json declares no `externally_connectable`, so a web page cannot reach
-// this listener today, and that is the real protection. This is the second lock:
-// before 2026-08-03 the sender was not examined at ALL (it was read once, for a
-// tab id), so the day someone adds externally_connectable — or a content script
-// on one of the four matched origins is compromised — the ledger reads out to
-// whoever asks and clears with no confirmation. Only the popup needs these.
 const PRIVILEGED_TYPES = new Set([
   'helmion:ledger',
   'helmion:ledger-export',
@@ -227,6 +205,9 @@ const PRIVILEGED_TYPES = new Set([
   'helmion:approvals-view',
   'helmion:approvals-signin',
   'helmion:approvals-decide',
+  'helmion:scribe-approvals-view',
+  'helmion:scribe-approvals-signin',
+  'helmion:scribe-approvals-decide',
   'helmion:pc-approvals-view',
   'helmion:pc-approvals-decide',
   'helmion:pc-approvals-open-window',
@@ -238,25 +219,16 @@ function isFromOwnPopup(sender) {
   try {
     return String(sender.url || '').startsWith(chrome.runtime.getURL('popup/'));
   } catch {
-    // getURL unavailable. Fail CLOSED — an unverifiable sender does not get the
-    // ledger. A safety tool's evidence log is the last thing to hand out on a
-    // maybe.
     return false;
   }
 }
 
-// The approvals window (Bite 5) is the one own page that legitimately
-// carries a tab: chrome.windows.create puts its page in a tab inside the
-// popup window, so the no-tab rule above would refuse the very page the
-// window exists for. The window's whole contract is the two PC approvals
-// messages below, sent from that exact page; every other privileged type
-// from a tab-carried sender is still refused, every other page is still
-// refused, and a content script can never present this sender — its URL
-// is the web page it runs on, never an extension page. Same fail-closed
-// shape as above: an unverifiable sender gets nothing.
 const PC_WINDOW_TYPES = new Set([
   'helmion:pc-approvals-view',
   'helmion:pc-approvals-decide',
+  'helmion:scribe-approvals-view',
+  'helmion:scribe-approvals-signin',
+  'helmion:scribe-approvals-decide',
 ]);
 
 function isFromOwnApprovalsWindow(sender) {
@@ -268,11 +240,21 @@ function isFromOwnApprovalsWindow(sender) {
   }
 }
 
+const SCRIBE_CARD_TYPES = new Set([
+  'helmion:scribe-approvals-view',
+  'helmion:scribe-approvals-decide',
+]);
+
+function isFromOwnScribeCard(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  try {
+    return String(sender.url || '').startsWith(chrome.runtime.getURL('popup/scribe-card.html'));
+  } catch {
+    return false;
+  }
+}
+
 // ─── SCRIBE DOOR-KNOCK ─────────────────────────────────────────────────────
-// Off by default. A 1-minute alarm (MV3 floor is 30 s) polls each watched
-// mailbox when it is due (60–120 s per the server's poll_after_seconds, ±15 s
-// jitter). Guard only knocks: it never writes to Scribe; the AI's own
-// check_inbox / read_message produce the receipts. See background/scribe-client.js.
 const SCRIBE_BADGE = '#2e6b3a';
 async function syncScribeAlarm() {
   try {
@@ -298,28 +280,15 @@ async function notifyFresh(fresh) {
   }
 }
 export async function runScribePoll(opts = {}) {
-  // Original design: Guard itself polls Scribe and knocks. A connected Spoke
-  // bridge never turns this poll off (it used to, and with no wake arriving
-  // over the bridge no knock was ever typed).
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-  // Doorbell must knock even when the OS/user is idle or away from keyboard;
-  // only the target AI tab itself checks whether the AI is streaming or user is typing.
   const result = await pollScribe(ledger, { online, idle: false, ...opts });
-  // 0.6.0: the badge and notices are off by default (Sam: no doorbell to click).
-  // The poll only records state; the badge arbiter below paints, and it
-  // honours the same showBadge switch when it reaches the mail tier.
   if (typeof result.unread === 'number') await refreshGlobalBadge();
   if (result.fresh) await notifyFresh(result.fresh);
   await runAutoNudge(result).catch((error) => console.warn('[Helmion Guard] auto-nudge pass failed:', error && error.message));
   return result;
 }
-// ─── SCRIBE APPROVALS POP-UP (0.7.0) ───────────────────────────────────────
-// The door (door.helmian.cloud/approvals) holds the list and takes the
-// decisions; this is only its poll + badge + popup plumbing. See
-// background/approvals-client.js for the contract and the rule that the
-// passphrase is never stored. The badge is the whole signal: amber, global,
-// count only. Nothing opens, sounds or steals focus — the pop-up appears
-// when Sam clicks the icon, which is the point of the feature.
+
+// ─── HELMIAN DOOR APPROVALS POP-UP ─────────────────────────────────────────
 const APPROVALS_BADGE = '#c77700';
 async function syncApprovalsAlarm() {
   try {
@@ -329,36 +298,176 @@ async function syncApprovalsAlarm() {
     else chrome.alarms.clear(APPROVALS_ALARM);
   } catch (error) { console.warn('[Helmion Guard] approvals alarm sync failed:', error.message); }
 }
+
+// ─── SCRIBE DOOR APPROVALS (1.4.0) ─────────────────────────────────────────
+export const SCRIBE_KNOCK_ID = 'helmion-scribe-approvals';
+
+export const SCRIBE_CARD_WINDOW_PAGE = 'popup/scribe-card.html';
+export const SCRIBE_CARD_WINDOW_SIZE = Object.freeze({ width: 380, height: 340 });
+export const SCRIBE_CARD_STATE_KEY = 'helmion.scribe-card.state';
+
+async function getScribeCardState() {
+  try {
+    const raw = await ledger.get(SCRIBE_CARD_STATE_KEY);
+    if (raw && typeof raw === 'object') {
+      return {
+        windowId: typeof raw.windowId === 'number' ? raw.windowId : null,
+        surfacedIds: Array.isArray(raw.surfacedIds) ? raw.surfacedIds.map(String) : [],
+      };
+    }
+  } catch { /* ignore */ }
+  return { windowId: null, surfacedIds: [] };
+}
+
+async function saveScribeCardState(state) {
+  try {
+    await ledger.set(SCRIBE_CARD_STATE_KEY, {
+      windowId: typeof state.windowId === 'number' ? state.windowId : null,
+      surfacedIds: Array.isArray(state.surfacedIds) ? state.surfacedIds.map(String) : [],
+    });
+  } catch { /* ignore */ }
+}
+
+async function findOpenScribeCardWindowId(trackedId) {
+  if (!chrome.windows) return null;
+  if (typeof trackedId === 'number') {
+    const win = await windowsCall('get', trackedId);
+    if (win && typeof win.id === 'number') return win.id;
+  }
+  const url = chrome.runtime.getURL(SCRIBE_CARD_WINDOW_PAGE);
+  const all = await windowsCall('getAll', { populate: true });
+  const found = (all || []).find((w) => (w.tabs || []).some((t) => String(t.url || '') === url));
+  return found && typeof found.id === 'number' ? found.id : null;
+}
+
+function notifyScribeCardRefresh() {
+  try {
+    if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+      const r = chrome.runtime.sendMessage({ type: 'helmion:scribe-card-refresh' }, () => { void chrome.runtime.lastError; });
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    }
+  } catch { /* ignore */ }
+}
+
+export async function openScribeApprovalCard() {
+  try {
+    if (!chrome.windows || typeof chrome.windows.create !== 'function') return { opened: false, focused: false, windowId: null };
+    const cardState = await getScribeCardState();
+    const existingId = await findOpenScribeCardWindowId(cardState.windowId);
+    if (existingId != null) {
+      await windowsCall('update', existingId, { focused: true });
+      await saveScribeCardState({ ...cardState, windowId: existingId });
+      notifyScribeCardRefresh();
+      return { opened: false, focused: true, windowId: existingId };
+    }
+    const url = chrome.runtime.getURL(SCRIBE_CARD_WINDOW_PAGE);
+    const created = await windowsCall('create', {
+      url,
+      type: 'popup',
+      width: SCRIBE_CARD_WINDOW_SIZE.width,
+      height: SCRIBE_CARD_WINDOW_SIZE.height,
+      focused: true,
+    });
+    const newId = created && typeof created.id === 'number' ? created.id : null;
+    await saveScribeCardState({ ...cardState, windowId: newId });
+    return { opened: Boolean(created), focused: false, windowId: newId };
+  } catch {
+    return { opened: false, focused: false, windowId: null };
+  }
+}
+
+export async function syncScribeApprovalCard(state) {
+  try {
+    const items = state && state.session === 'in' && Array.isArray(state.items) ? state.items : [];
+    const cardState = await getScribeCardState();
+    if (items.length === 0) {
+      if (cardState.surfacedIds.length > 0 || cardState.windowId != null) {
+        await saveScribeCardState({ windowId: cardState.windowId, surfacedIds: [] });
+      }
+      return { action: 'none' };
+    }
+    const pendingIds = items.map((a) => String(a.id)).filter(Boolean);
+    const surfacedSet = new Set(cardState.surfacedIds.filter((id) => pendingIds.includes(id)));
+    const hasNew = pendingIds.some((id) => !surfacedSet.has(id));
+    if (!hasNew) {
+      if (surfacedSet.size !== cardState.surfacedIds.length) {
+        await saveScribeCardState({ ...cardState, surfacedIds: Array.from(surfacedSet) });
+      }
+      return { action: 'already-surfaced' };
+    }
+    await saveScribeCardState({ ...cardState, surfacedIds: pendingIds });
+    const res = await openScribeApprovalCard();
+    return { action: res.focused ? 'focused' : (res.opened ? 'opened' : 'failed'), windowId: res.windowId };
+  } catch {
+    return { action: 'error' };
+  }
+}
+
+async function syncScribeApprovalsAlarm() {
+  try {
+    if (!chrome.alarms) return;
+    const s = await getScribeApprovalsState(ledger);
+    if (s.session === 'in') chrome.alarms.create(SCRIBE_APPROVALS_ALARM, { periodInMinutes: 0.5, delayInMinutes: 0.25 });
+    else chrome.alarms.clear(SCRIBE_APPROVALS_ALARM);
+  } catch (error) { console.warn('[Helmion Guard] scribe approvals alarm sync failed:', error.message); }
+}
+
+export function scribeKnockText(state) {
+  const first = (state && state.items && state.items[0]) || null;
+  const ask = first && first.summary ? String(first.summary) : 'A Scribe action';
+  const count = Number(state && state.count) || 0;
+  return {
+    title: 'Scribe Guard — an action is waiting for your decision',
+    message: count > 1 ? `${ask} (${count} waiting in all.)` : ask,
+  };
+}
+
+export async function notifyScribeKnock(before, after) {
+  try {
+    if (!chrome.notifications) return false;
+    if (!before || !after) return false;
+    if (Number(before.count) !== 0) return false;
+    if (!(Number(after.count) > 0)) return false;
+    if (after.session !== 'in') return false;
+    if (!await notificationsGranted()) return false;
+    const t = scribeKnockText(after);
+    try {
+      chrome.notifications.create(SCRIBE_KNOCK_ID, {
+        type: 'basic', iconUrl: 'popup/icon-128.png', title: t.title, message: t.message, priority: 1,
+      });
+    } catch { return false; }
+    return true;
+  } catch { return false; }
+}
+
+export async function runScribeApprovalsPoll(opts = {}) {
+  const before = await getScribeApprovalsState(ledger);
+  const result = await pollScribeApprovals(ledger, opts);
+  await refreshGlobalBadge();
+  const after = await getScribeApprovalsState(ledger);
+  await notifyScribeKnock(before, after);
+  await syncScribeApprovalCard(after);
+  if (result.session === 'out') await syncScribeApprovalsAlarm();
+  return result;
+}
+
 // ─── THE GLOBAL BADGE: ONE ARBITER ─────────────────────────────────────────
-// Three features want the icon's global (tab-less) badge text: PC approvals,
-// the Scribe door approvals, and Scribe unread mail. They used to paint it
-// independently and overwrite each other: a mail poll landing after an
-// approvals poll wiped the waiting count Sam was meant to see, and the door
-// painter had to keep a badgeOwned flag just to know whether clearing was
-// safe. Now the polls only record their state (each client already does, in
-// storage) and this one function paints, in a fixed priority:
-//
-//   1. PC approvals waiting: a decision Sam owes outranks everything.
-//   2. Scribe door approvals waiting. The door state's badgeOwned flag is
-//      kept truthful by this function: it is true exactly while the badge
-//      is showing the door count.
-//   3. Scribe unread mail, and only when the badge is switched on in the
-//      Scribe settings (off by default; see runScribePoll).
-//
-// Zero everywhere paints empty. The PER-TAB badge is a different surface:
-// setBadge() above always passes a tabId, so it never writes the global
-// text, and this arbiter never writes a tab's. Chrome shows a focused tab
-// its own badge in place of the global one; that is existing behaviour
-// and unchanged.
-const PC_BADGE = '#c77700'; // the door approvals amber: a decision waiting reads the same on both roads
+const PC_BADGE = '#c77700';
 async function refreshGlobalBadge() {
   try {
     const pc = await getPcApprovalsState(ledger);
-    const pcText = pc.session === 'in' ? pcBadgeText(pc.count) : '';
-    if (pcText) {
-      chrome.action.setBadgeText({ text: pcText });
+    const pcCount = pc.session === 'in' ? (Number(pc.count) || 0) : 0;
+    const scribeAppr = await getScribeApprovalsState(ledger);
+    const scribeCount = scribeAppr.session === 'in' ? (Number(scribeAppr.count) || 0) : 0;
+    const combinedCount = pcCount + scribeCount;
+    if (combinedCount > 0) {
+      const badgeText = pcCount > 0 ? pcBadgeText(combinedCount) : scribeApprovalsBadgeText(combinedCount);
+      chrome.action.setBadgeText({ text: badgeText });
       chrome.action.setBadgeBackgroundColor({ color: PC_BADGE });
-      chrome.action.setTitle({ title: `Helmian Guard: ${pc.count} PC approval(s) waiting for your decision` });
+      const parts = [];
+      if (pcCount > 0) parts.push(`${pcCount} PC approval(s)`);
+      if (scribeCount > 0) parts.push(`${scribeCount} Scribe approval(s)`);
+      chrome.action.setTitle({ title: `Helmian Guard: ${parts.join(' and ')} waiting for your decision` });
       await setApprovalsBadgeOwned(ledger, false);
       return;
     }
@@ -382,26 +491,15 @@ async function refreshGlobalBadge() {
     }
   } catch { /* badge is best effort */ }
 }
+
 export async function runApprovalsPoll(opts = {}) {
   const result = await pollApprovals(ledger, opts);
   await refreshGlobalBadge();
   if (result.session === 'out') await syncApprovalsAlarm();
   return result;
 }
-// ─── PC APPROVALS (approvals pop-up build, Bites 2 and 4) ──────────────────
-// The Helmian app's own approvals (background/pc-approvals-client.js): the
-// actions an agent asked the Executive Guard to run on Sam's PC, decided
-// through Helmian's proxy — this extension holds no Guard credential for
-// this road. The wiring: this poll and the badge arbiter (Bite 2), the
-// pop-up section (Bite 3), the notification knock (Bite 4), and the
-// approvals window further below (Bite 5).
-//
-// One difference from the door poll above: this alarm is never cleared for
-// being signed out. The door's sign-in happens inside the extension, so its
-// poll can afford to stop; this sign-in happens on the website, so a poll
-// that stopped at the first 401 could never notice Sam signing back in.
-// The client folds a 401 to its signed-out state and keeps its 60-second
-// cadence; its badge contribution simply reads zero while signed out.
+
+// ─── PC APPROVALS ──────────────────────────────────────────────────────────
 async function syncPcApprovalsAlarm() {
   try {
     if (!chrome.alarms) return;
@@ -412,30 +510,10 @@ export async function runPcApprovalsPoll(opts = {}) {
   const before = await getPcApprovalsState(ledger);
   const result = await pollPcApprovals(ledger, opts);
   await refreshGlobalBadge();
-  // The knock (Bite 4, below) reads the rise from the state this poll
-  // just stored, set against the state as it stood before the poll ran.
   await notifyPcKnock(before, await getPcApprovalsState(ledger));
   return result;
 }
-// ─── PC APPROVALS KNOCK (approvals pop-up build, Bite 4) ───────────────────
-// The badge is the standing signal; this is the knock. When a poll finds
-// the waiting count has risen FROM ZERO — a first action is waiting where
-// none was — exactly one plain notification appears: no buttons, nothing
-// to decide inside it, the ask itself as its message. Further arrivals
-// while anything is already waiting do not knock again, and a count that
-// falls back to zero re-arms the knock for the next arrival. The rise is
-// decided from the client's refreshed stored state after the poll, never
-// from a stale guess.
-//
-// The knock fires only when the notifications permission is granted. That
-// permission is optional in the manifest and is asked for only from a
-// click in the pop-up (popup.js, the PC section's "Turn on alerts"
-// button) — never at install, never at startup, never from here. Without
-// it the badge alone carries the news, and nothing breaks.
-//
-// The knock is best effort throughout: the badge has already been painted
-// by the time this runs, and a browser without notifications changes
-// nothing else.
+
 export const PC_KNOCK_ID = 'helmion-pc-approvals';
 
 export function pcKnockText(state) {
@@ -462,35 +540,21 @@ export async function notifyPcKnock(before, after) {
   try {
     if (!chrome.notifications) return false;
     if (!before || !after) return false;
-    if (Number(before.count) !== 0) return false; // only a rise FROM zero knocks
-    if (!(Number(after.count) > 0)) return false; // ...to something waiting
-    if (after.session !== 'in' || after.owner === false) return false; // count means waiting only then
+    if (Number(before.count) !== 0) return false;
+    if (!(Number(after.count) > 0)) return false;
+    if (after.session !== 'in' || after.owner === false) return false;
     if (!await notificationsGranted()) return false;
     const t = pcKnockText(after);
     try {
       chrome.notifications.create(PC_KNOCK_ID, {
         type: 'basic', iconUrl: 'popup/icon-128.png', title: t.title, message: t.message, priority: 1,
       });
-    } catch { return false; /* notification is best effort */ }
+    } catch { return false; }
     return true;
   } catch { return false; }
 }
-// ─── PC APPROVALS WINDOW (approvals pop-up build, Bite 5) ──────────────────
-// The careful decision surface: one small popup-type window showing the
-// full PC approvals list (popup/approvals-window.html). It is
-// single-instance — opening it while it stands focuses the same window
-// instead of stacking a second — and it is opened from exactly two
-// places: the pop-up's "Open approvals window" button (the
-// helmion:pc-approvals-open-window message below) and the knock's click.
-//
-// The window's id is tracked in this module's memory and cleared by the
-// onRemoved listener when the window closes. It is deliberately NOT
-// kept in storage: window ids are per browser session and get reused,
-// so a stored id could later point at somebody else's window, and the
-// storage permission belongs to the ledger alone. A service worker that
-// was evicted while the window stood open has forgotten the id, so the
-// open path also scans the open windows for one already showing the
-// page before it creates anything.
+
+// ─── UNIFIED APPROVALS WINDOW ──────────────────────────────────────────────
 export const PC_APPROVALS_WINDOW_PAGE = 'popup/approvals-window.html';
 export const PC_APPROVALS_WINDOW_SIZE = Object.freeze({ width: 420, height: 560 });
 let pcApprovalsWindowId = null;
@@ -536,22 +600,18 @@ export async function openPcApprovalsWindow() {
 
 if (chrome.windows && chrome.windows.onRemoved) {
   chrome.windows.onRemoved.addListener((windowId) => {
-    // Closing the window decides nothing; it only forgets the window, so
-    // the next open re-reads the list into a fresh one.
     if (windowId === pcApprovalsWindowId) pcApprovalsWindowId = null;
+    getScribeCardState().then((s) => {
+      if (s.windowId === windowId) saveScribeCardState({ ...s, windowId: null });
+    }).catch(() => {});
   });
 }
-// ─── The knock's click target ──────────────────────────────────────────────
-// Clicking the knock opens the approvals window (Bite 5). In Bite 4 this
-// one line opened the Helmian approvals page in a tab, the decision
-// surface of that day; the re-point Bite 4 promised is this line and
-// nothing else — the listener below and the knock itself did not move.
+
 function openPcApprovalsSurface() {
   try { openPcApprovalsWindow(); } catch { /* best effort */ }
 }
-// ─── SCRIBE AUTO-NUDGE (0.6.0, off by default) ─────────────────────────────
-// Queue fresh letters (ids only), then let the policy decide per open chat tab.
-// The text is fixed (nudge-policy.js nudgeText); letter content never leaves here.
+
+// ─── SCRIBE AUTO-NUDGE ─────────────────────────────────────────────────────
 function sendToTab(tabId, message) {
   return new Promise((resolve) => {
     try {
@@ -561,7 +621,6 @@ function sendToTab(tabId, message) {
 }
 export async function runAutoNudge(result = {}, { now = Date.now() } = {}) {
   for (const { mailbox, items } of (result && result.mail) || []) await queuePending(ledger, mailbox, items, now);
-  // 0.6.8: always pass the last known unread counts, so letters that stay unread get re-nudged.
   const unread = (result && result.boxes) || unreadByBox(await readScribeState(ledger));
   return runNudges(ledger, { sendToTab, now, unread });
 }
@@ -580,7 +639,6 @@ function identityApi() {
   return null;
 }
 
-// The nudge: open (or focus) the AI that owns the mailbox so it runs check_inbox.
 function openMailboxSite(mailbox) {
   const url = MAILBOX_SITES[mailbox];
   if (!url) { try { if (chrome.action.openPopup) chrome.action.openPopup(); } catch { /* unsupported */ } return false; }
@@ -590,12 +648,13 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm && alarm.name === SCRIBE_ALARM) runScribePoll().catch(() => {});
     if (alarm && alarm.name === APPROVALS_ALARM) runApprovalsPoll().catch(() => {});
+    if (alarm && alarm.name === SCRIBE_APPROVALS_ALARM) runScribeApprovalsPoll().catch(() => {});
     if (alarm && alarm.name === PC_APPROVALS_ALARM) runPcApprovalsPoll().catch(() => {});
   });
 }
 if (chrome.notifications && chrome.notifications.onClicked) {
   chrome.notifications.onClicked.addListener((id) => {
-    if (id === PC_KNOCK_ID) {
+    if (id === PC_KNOCK_ID || id === SCRIBE_KNOCK_ID) {
       openPcApprovalsSurface();
       try { chrome.notifications.clear(id); } catch { /* ignore */ }
       return;
@@ -610,15 +669,13 @@ const spokeBridge = createSpokeNativeBridgeManager(ledger, { sendToTab });
 function syncSpokeBridge() {
   spokeBridge.sync().catch((error) => console.warn('[Helmion Guard] spoke native bridge sync failed:', error && error.message));
 }
-if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncPcApprovalsAlarm(); syncSpokeBridge(); });
-if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncPcApprovalsAlarm(); syncSpokeBridge(); });
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncScribeApprovalsAlarm(); syncPcApprovalsAlarm(); syncSpokeBridge(); });
+if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => { syncScribeAlarm(); syncApprovalsAlarm(); syncScribeApprovalsAlarm(); syncPcApprovalsAlarm(); syncSpokeBridge(); });
 if (chrome.permissions && chrome.permissions.onAdded) chrome.permissions.onAdded.addListener(() => { syncSpokeBridge(); });
 if (chrome.permissions && chrome.permissions.onRemoved) chrome.permissions.onRemoved.addListener(() => { syncSpokeBridge(); });
-// Reconnect event-driven Native Messaging bridge when MV3 service worker wakes.
 syncSpokeBridge();
 
-// Browser control (Hands browser_* tools): its own native host and settings,
-// separate from the AutoNudge doorbell above. Off until the user turns it on.
+// Browser control (Hands browser_* tools): dual-channel Helmian + Scribe.
 const browserBridge = createBrowserControlBridge(ledger, { version: extensionVersion() });
 const scribeBrowserBridge = createBrowserControlBridge(ledger, { hostName: SCRIBE_BROWSER_NATIVE_HOST, messageTypes: SCRIBE_BROWSER_MESSAGE_TYPES, version: extensionVersion() });
 function syncBrowserBridge() {
@@ -636,7 +693,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const type = message && message.type;
 
     if (PRIVILEGED_TYPES.has(type) && !isFromOwnPopup(sender)
-      && !(PC_WINDOW_TYPES.has(type) && isFromOwnApprovalsWindow(sender))) {
+      && !(PC_WINDOW_TYPES.has(type) && isFromOwnApprovalsWindow(sender))
+      && !(SCRIBE_CARD_TYPES.has(type) && isFromOwnScribeCard(sender))) {
       console.warn('[Helmion Guard] refused a privileged ledger message from an unexpected sender:', type);
       sendResponse({ ok: false, error: 'this message is only accepted from the extension popup' });
       return false;
@@ -660,12 +718,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
 
-    // ─── THE DURABLE LEDGER ─────────────────────────────────────────────────
-    //
-    // These are async, so each returns TRUE to keep the message channel open —
-    // the one Chrome MV3 rule that silently breaks a handler if you forget it.
-    // Every path settles sendResponse exactly once, including on failure: a
-    // ledger write that fails must say so, not leave the caller waiting.
     if (type === 'helmion:log') {
       const entry = makeEntry(message.entry || {});
       appendEntry(ledger, entry)
@@ -702,11 +754,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
-    // ─── OPT-IN CLOUD UPLOAD ────────────────────────────────────────────────
-    //
-    // Disabled by default. The popup settings UI is the only caller. See
-    // background/upload.js for the full explanation and the warning that this
-    // needs Sam's manual browser testing.
     if (type === 'helmion:guard-upload-settings') {
       const payload = message.settings || {};
       const isWrite = Object.prototype.hasOwnProperty.call(payload, 'enabled')
@@ -730,19 +777,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
-    // ─── EXECUTIVE GUARD VERIFICATION LOOP ─────────────────────────────────
-    // See background/executive.js. Without a paired server these answer from
-    // the local policy and say so (source:'local', verified:false).
-    //
-    // AT-1 T2: a decision that COMES BACK from the server and fails
-    // verification (ruleId 'unverified-decision') is a forgery attempt or a
-    // hostile server. The rejection reaches the page labelled unverified in
-    // the moment; this append gives it a durable local record too — exactly
-    // one ledger entry per unverified decision, carrying the ruleId and the
-    // verify error. Local-policy answers carry a local ruleId, not this
-    // one, so they never land here: no decision came back, nothing to file.
-    // A failed ledger write is logged and swallowed — it must never change
-    // the decision answer the page receives.
     const fileUnverifiedDecision = async (result, site) => {
       const entry = makeEntry({
         kind: KIND_UNVERIFIED_DECISION,
@@ -797,9 +831,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
-    // ─── FLAGS ──────────────────────────────────────────────────────────────
-    // Every flag is logged locally. It is reported to the Flags API only when
-    // the user opted in (background/flags-client.js).
     if (type === 'helmion:flag') {
       const flag = message.flag || {};
       const entry = makeEntry({
@@ -813,8 +844,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .then(() => reportFlag(ledger, {
           ...flag,
           id: flag.id || entry.id,
-          // The page the content script runs in; flags-client keeps only the
-          // origin and path, and only on the four chat sites.
           url: (sender && (sender.url || (sender.tab && sender.tab.url))) || undefined,
         }, { version: extensionVersion(), browser: browserFamily() }))
         .then((report) => sendResponse({ ok: true, report }))
@@ -822,8 +851,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
-    // Content script: may it cross-check a message with the Flags scanner?
-    // Answers a yes/no only; the key and URL never go to a page.
     if (type === 'helmion:flags-config') {
       getFlagsSettings(ledger)
         .then((s) => sendResponse({ ok: true, scanBeforeSend: s.enabled && s.scanBeforeSend && s.hasKey && Boolean(s.baseUrl) && !s.keyRejected }))
@@ -877,8 +904,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (type === 'helmion:nudge-hello') {
-      // Any of the four chat origins registers its tab. Not privileged: it only
-      // says "a chat tab exists here"; the policy and switches still decide.
       const site = sender && sender.tab && sender.tab.url ? siteForHost(new URL(sender.tab.url).hostname) : null;
       if (site && sender.tab.id != null) noteTab(ledger, sender.tab.id, site, Date.now()).catch(() => {});
       sendResponse({ ok: Boolean(site) });
@@ -964,8 +989,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (type === 'helmion:approvals-signin') {
-      // The passphrase exists only inside this call and the client's one
-      // POST. It is never written to storage (approvals-client.js).
       signInToApprovals(ledger, String(message.passphrase || ''))
         .then(async (result) => {
           await syncApprovalsAlarm();
@@ -987,6 +1010,44 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
+    if (type === 'helmion:scribe-approvals-view') {
+      const force = message.options && message.options.force === true;
+      runScribeApprovalsPoll({ force })
+        .then(async () => sendResponse({ ok: true, view: scribeApprovalsView(await getScribeApprovalsState(ledger)) }))
+        .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+      return true;
+    }
+
+    if (type === 'helmion:scribe-approvals-signin') {
+      signInToScribeApprovals(ledger, String(message.passphrase || ''))
+        .then(async (result) => {
+          await syncScribeApprovalsAlarm();
+          await refreshGlobalBadge();
+          await syncScribeApprovalCard(await getScribeApprovalsState(ledger));
+          sendResponse(result);
+        })
+        .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+      return true;
+    }
+
+    if (type === 'helmion:scribe-approvals-decide') {
+      const verdict = message.verdict === 'always-allow'
+        ? 'always-allow'
+        : (message.verdict === 'approve' ? 'approve' : 'deny');
+      decideScribeApproval(ledger, String(message.id || ''), verdict)
+        .then(async (result) => {
+          await refreshGlobalBadge();
+          const latest = await getScribeApprovalsState(ledger);
+          if (!latest.items || latest.items.length === 0) {
+            await syncScribeApprovalCard(latest);
+          }
+          if (result.view && result.view.session === 'out') await syncScribeApprovalsAlarm();
+          sendResponse(result);
+        })
+        .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+      return true;
+    }
+
     if (type === 'helmion:pc-approvals-view') {
       const force = message.options && message.options.force === true;
       runPcApprovalsPoll({ force })
@@ -996,9 +1057,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (type === 'helmion:pc-approvals-decide') {
-      // The decision goes to Helmian's own decide route through the client,
-      // which confirms it by refresh before calling it done; the badge is
-      // repainted from the refreshed state either way.
       decidePcApproval(ledger, String(message.id || ''), message.verdict === 'approve' ? 'approve' : 'deny')
         .then(async (result) => {
           await refreshGlobalBadge();
@@ -1009,8 +1067,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (type === 'helmion:pc-approvals-open-window') {
-      // The pop-up's window button. Opening decides nothing and touches
-      // no list; it only brings the decision surface forward.
       openPcApprovalsWindow()
         .then((opened) => sendResponse(opened
           ? { ok: true, opened: true }
@@ -1022,13 +1078,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (type === 'helmion:browser-control-settings') {
       const patch = message.settings || {};
       const run = async () => {
-        const settings = Object.keys(patch).length ? await setBrowserSettings(ledger, patch) : await getBrowserSettings(ledger);
+        if (patch.pendingMode === 'denylist' || patch.pendingMode === null) {
+          await ledger.set('pendingBrowserControlMode', patch.pendingMode || '');
+        }
+        if (Array.isArray(patch.pendingHosts) || patch.pendingHosts === null) {
+          await ledger.set('pendingBrowserControlHosts', Array.isArray(patch.pendingHosts) ? patch.pendingHosts : []);
+        }
+        const { pendingMode: _pm, pendingHosts: _ph, ...cleanPatch } = patch;
+        const settings = Object.keys(cleanPatch).length ? await setBrowserSettings(ledger, cleanPatch) : await getBrowserSettings(ledger);
         const bridge = await browserBridge.sync();
         const scribeBridge = await scribeBrowserBridge.sync();
         return { settings, bridge, scribeBridge };
       };
       run()
-        .then(({ settings, bridge }) => sendResponse({ ok: true, settings, bridge }))
+        .then(({ settings, bridge, scribeBridge }) => sendResponse({ ok: true, settings, bridge, scribeBridge }))
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }
@@ -1063,10 +1126,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: false, error: `unknown message type: ${String(type)}` });
     return false;
   } catch (error) {
-    // The content script turns this into a banner on the page. It never gets
-    // swallowed here, because a check that failed silently is the failure mode
-    // this whole extension exists to avoid.
     sendResponse({ ok: false, error: error && error.message ? error.message : String(error) });
     return false;
   }
 });
+
+// Commit pending browser-control hosts or Deny-List mode when Chrome grants
+// host permissions (since Chrome's permission prompt closes the popup).
+clearSitePause(ledger).catch(() => {});
+if (chrome.permissions?.onAdded?.addListener) {
+  chrome.permissions.onAdded.addListener((perms) => {
+    const origins = Array.isArray(perms?.origins) ? perms.origins : [];
+    if (!origins.length) return;
+    if (origins.includes('https://*/*')) {
+      ledger.get('pendingBrowserControlMode').then((pm) => {
+        if (pm !== 'denylist') return;
+        return setBrowserSettings(ledger, { mode: 'denylist' })
+          .then(() => ledger.set('pendingBrowserControlMode', ''));
+      }).catch(() => {});
+    }
+    ledger.get('pendingBrowserControlHosts').then((data) => {
+      const pending = Array.isArray(data) ? data : [];
+      if (!pending.length) return;
+      const granted = pending.filter((h) => origins.includes(`https://${h}/*`));
+      if (!granted.length) return;
+      return setBrowserSettings(ledger, { addHosts: granted })
+        .then(() => {
+          const remaining = pending.filter((h) => !granted.includes(h));
+          return ledger.set('pendingBrowserControlHosts', remaining.length ? remaining : []);
+        });
+    }).catch(() => {});
+  });
+}

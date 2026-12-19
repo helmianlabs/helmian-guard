@@ -431,13 +431,13 @@ function renderApprovals(r) {
   const list = $('approvalsList');
   list.textContent = '';
   if (!r || !r.ok && !r.view) {
-    $('approvalsSignIn').hidden = false;
+    $('approvalsSignIn').hidden = true; // Helmian passphrase form stays hidden (Troy, Dec 18)
     status.textContent = (r && r.error) || 'Approvals could not be loaded.';
     return;
   }
   const view = r.view || {};
   if (view.session !== 'in') {
-    $('approvalsSignIn').hidden = false;
+    $('approvalsSignIn').hidden = true; // Helmian passphrase form stays hidden (Troy, Dec 18)
     status.textContent = view.lastError || 'Sign in to see what is waiting for your decision.';
     return;
   }
@@ -475,6 +475,121 @@ $('approvalsPassphrase').addEventListener('keydown', (e) => { if (e.key === 'Ent
 // another surface (the door page on a phone) must clear this display the
 // moment it is opened, not when the gated alarm poll next falls due.
 refreshApprovals(true);
+
+// ─── Scribe approvals pop-up (1.4.0) ────────────────────────────────────────
+// Dedicated client for Scribe's own approvals door (scribe.dairyforge.com).
+// Separate session, separate passphrase, never mixed with Helmian approvals.
+function requestScribeDoorPermission() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome.permissions || typeof chrome.permissions.request !== 'function') { resolve(true); return; }
+      const r = chrome.permissions.request({ origins: ['https://scribe.dairyforge.com/*'] }, (g) => { void chrome.runtime.lastError; resolve(Boolean(g)); });
+      if (r && typeof r.then === 'function') r.then((g) => resolve(Boolean(g)), () => resolve(false));
+    } catch { resolve(false); }
+  });
+}
+
+function scribeApprovalRow(item) {
+  const li = document.createElement('li');
+  li.className = 'alert approval-row';
+
+  const sum = document.createElement('div');
+  sum.className = 'approval-sum';
+  sum.textContent = item.summary || 'Action';
+  li.appendChild(sum);
+
+  if (item.meta) {
+    const meta = document.createElement('div');
+    meta.className = 'matched';
+    meta.textContent = item.meta;
+    li.appendChild(meta);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const buttons = [];
+  const approve = document.createElement('button');
+  approve.type = 'button';
+  approve.className = 'approve-btn';
+  approve.textContent = 'Approve';
+  buttons.push(approve);
+  let always = null;
+  if (item.canAlwaysAllow !== false) {
+    always = document.createElement('button');
+    always.type = 'button';
+    always.className = 'always-btn';
+    always.textContent = 'Always approve';
+    buttons.push(always);
+  }
+  const deny = document.createElement('button');
+  deny.type = 'button';
+  deny.className = 'danger-btn';
+  deny.textContent = 'Deny';
+  buttons.push(deny);
+  approve.addEventListener('click', () => decideScribeFromPopup(item.id, 'approve', buttons));
+  if (always) always.addEventListener('click', () => decideScribeFromPopup(item.id, 'always-allow', buttons));
+  deny.addEventListener('click', () => decideScribeFromPopup(item.id, 'deny', buttons));
+  actions.appendChild(approve);
+  if (always) actions.appendChild(always);
+  actions.appendChild(deny);
+  li.appendChild(actions);
+  return li;
+}
+
+function renderScribeApprovals(r) {
+  const status = $('scribeApprovalsStatus');
+  const list = $('scribeApprovalsList');
+  const signIn = $('scribeApprovalsSignIn');
+  if (!status || !list || !signIn) return;
+  list.textContent = '';
+  if (!r || (!r.ok && !r.view)) {
+    signIn.hidden = false;
+    status.textContent = (r && r.error) || 'Scribe approvals could not be loaded.';
+    return;
+  }
+  const view = r.view || {};
+  if (view.session !== 'in') {
+    signIn.hidden = false;
+    status.textContent = view.lastError || 'Sign in to see waiting Scribe actions.';
+    return;
+  }
+  signIn.hidden = true;
+  for (const item of view.items || []) list.appendChild(scribeApprovalRow(item));
+  if (r.error) status.textContent = r.error;
+  else if (view.state === 'unavailable') status.textContent = view.lastError || 'Scribe approvals are unavailable right now.';
+  else if (view.flash) status.textContent = view.flash;
+  else if ((view.items || []).length === 0) status.textContent = 'Nothing is waiting for a decision.';
+  else status.textContent = `${view.count} waiting for your decision.`;
+}
+
+async function decideScribeFromPopup(id, verdict, buttons) {
+  for (const b of buttons) b.disabled = true;
+  const r = await askWithPayload('helmion:scribe-approvals-decide', { id, verdict });
+  renderScribeApprovals(r);
+}
+
+async function refreshScribeApprovals(force) {
+  if (!$('scribeApprovals')) return;
+  renderScribeApprovals(await askWithPayload('helmion:scribe-approvals-view', { options: { force: force === true } }));
+}
+
+if ($('scribeApprovalsSignInBtn')) {
+  $('scribeApprovalsSignInBtn').addEventListener('click', async () => {
+    const field = $('scribeApprovalsPassphrase');
+    const passphrase = field ? field.value : '';
+    if (!passphrase) { $('scribeApprovalsStatus').textContent = 'Type your Scribe passphrase first.'; return; }
+    if (!await requestScribeDoorPermission()) { $('scribeApprovalsStatus').textContent = 'Permission to reach Scribe was not granted, so sign-in did not happen.'; return; }
+    if (field) field.value = '';
+    $('scribeApprovalsStatus').textContent = 'Signing in…';
+    renderScribeApprovals(await askWithPayload('helmion:scribe-approvals-signin', { passphrase }));
+  });
+}
+if ($('scribeApprovalsPassphrase')) {
+  $('scribeApprovalsPassphrase').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && $('scribeApprovalsSignInBtn')) $('scribeApprovalsSignInBtn').click();
+  });
+}
+refreshScribeApprovals(true);
 
 // ─── PC approvals pop-up ────────────────────────────────────────────────────
 // The Helmian app's own approvals: actions an AI asked the Executive Guard
